@@ -362,6 +362,9 @@ class AccountBase(BaseModel):
     bank_logo_url: Optional[str] = None
     notes: Optional[str] = None
     is_income: bool = False
+    # Envelope planned transfer window (day-of-month, 1–31). Account-owned.
+    distribution_day_from: Optional[int] = None
+    distribution_day_to: Optional[int] = None
 
 class AccountCreate(AccountBase):
     pass
@@ -375,6 +378,8 @@ class AccountUpdate(BaseModel):
     bank_name: Optional[str] = None
     notes: Optional[str] = None
     is_income: Optional[bool] = None
+    distribution_day_from: Optional[int] = None
+    distribution_day_to: Optional[int] = None
 
 class Account(AccountBase):
     id: str

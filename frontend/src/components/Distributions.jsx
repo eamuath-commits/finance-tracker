@@ -1011,17 +1011,29 @@ const Distributions = ({ accounts }) => {
                 currentLinked={linkedTransactionIds}
                 title={`Link Transactions to ${linkingTransfer?.target_account_name || 'Distribution'}`}
                 filters={(() => {
-                    // Scope the picker to this distribution's salary cycle (payday →
-                    // the day before next payday) AND to the envelope's configured
-                    // source + destination accounts, same window as the payment link.
+                    // B2: scope the picker to the ENVELOPE's planned transfer window
+                    // (account.distribution_day_from/to) mapped into this distribution's
+                    // salary cycle, and to its source + destination accounts. When the
+                    // envelope has no window set, fall back to the full cycle (payday →
+                    // the day before next payday).
                     const CYCLE_START = cycleStartDay;
                     const bm = (linkingTransfer?.billing_month || '').match(/^(\d{4})-(\d{2})/);
                     let startDate = '', endDate = '';
                     if (bm) {
                         const y = +bm[1], m = +bm[2] - 1;
                         const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-                        startDate = iso(new Date(y, m, CYCLE_START));
-                        endDate = iso(new Date(y, m + 1, CYCLE_START - 1));
+                        // A day lands in this cycle's base month if >= payday, else the next month.
+                        const cycleDate = (day) => new Date(y, m + (day >= CYCLE_START ? 0 : 1), day);
+                        const cycleStart = new Date(y, m, CYCLE_START);
+                        const cycleEnd = new Date(y, m + 1, CYCLE_START - 1);
+                        const env = (accounts || []).find(a => a.id === linkingTransfer?.target_account_id);
+                        const wf = env?.distribution_day_from, wt = env?.distribution_day_to;
+                        let s = cycleStart, e = cycleEnd;
+                        if (wf && wt) { s = cycleDate(wf); e = cycleDate(wt); }
+                        else if (wf) { s = cycleDate(wf); }
+                        if (e < s) { const t = s; s = e; e = t; }   // guard against an inverted window
+                        startDate = iso(s);
+                        endDate = iso(e);
                     }
                     const accountIds = [linkingTransfer?.source_account_id, linkingTransfer?.target_account_id].filter(Boolean);
                     return { accountIds, startDate, endDate };

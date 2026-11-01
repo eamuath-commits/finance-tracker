@@ -52,6 +52,11 @@ class Account(Base):
     minimum_payment = Column(Money(), nullable=True) # Minimum monthly payment
     is_income = Column(Boolean, default=False)
     last_successful_audit_date = Column(DateTime, nullable=True)
+    # Envelope (allocation) planned transfer window: the day range within the
+    # salary cycle when this account is funded from salary. Owned by the account;
+    # has nothing to do with any obligation's due date.
+    distribution_day_from = Column(Integer, nullable=True)
+    distribution_day_to = Column(Integer, nullable=True)
 
     __table_args__ = (UniqueConstraint('user_id', 'last_4_digits', name='uq_account_user_last4'),)
 

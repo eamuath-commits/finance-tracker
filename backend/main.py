@@ -288,6 +288,13 @@ def run_migrations(engine):
                 with engine.connect() as conn:
                     conn.execute(text("ALTER TABLE accounts ADD COLUMN is_income BOOLEAN DEFAULT FALSE"))
                     conn.commit()
+            # Envelope planned transfer window (allocation) — account-owned.
+            for _col in ('distribution_day_from', 'distribution_day_to'):
+                if _col not in a_columns:
+                    print(f"Migrating: Adding {_col} to accounts")
+                    with engine.connect() as conn:
+                        conn.execute(text(f"ALTER TABLE accounts ADD COLUMN {_col} INTEGER"))
+                        conn.commit()
 
         # Check allocation_rules table for new schema columns
         if 'allocation_rules' in inspector.get_table_names():
