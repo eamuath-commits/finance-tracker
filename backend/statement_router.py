@@ -158,7 +158,7 @@ async def upload_statement(
     statement = models.Statement(
         id=statement_id,
         user_id=current_user.id,
-        bank_name="Al Rajhi",  # Default; can be updated later
+        bank_name=None,  # Filled from the detected bank_key after parsing
         original_filename=file.filename,
         file_path=str(file_path),
         pdf_type=pdf_type,
@@ -221,8 +221,15 @@ def _parse_and_store(statement: models.Statement, db: Session, user_id: str = No
     if header:
         if header.get("bank_key"):
             statement.bank_key = header["bank_key"]
-        if header.get("bank_name") and not statement.bank_name:
-            statement.bank_name = header["bank_name"]
+        # Display name follows the DETECTED issuer, overwriting the upload-time
+        # placeholder. Previously bank_name was only filled "if not already set",
+        # but it was pre-seeded at creation, so every statement kept the default
+        # bank regardless of what parsing found. Prefer the canonical name for the
+        # detected key, then fall back to the parsed letterhead name.
+        _BANK_DISPLAY = {"alrajhi": "Al Rajhi Bank", "aljazira": "Bank Aljazira", "stc": "STC Bank"}
+        _detected_name = _BANK_DISPLAY.get(header.get("bank_key")) or header.get("bank_name")
+        if _detected_name:
+            statement.bank_name = _detected_name
         statement.account_number = header.get("account_number")
         if header.get("opening_balance") is not None:
             statement.opening_balance = header["opening_balance"]
