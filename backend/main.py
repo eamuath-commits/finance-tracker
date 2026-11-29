@@ -2789,6 +2789,21 @@ def _statement_txrows(db: Session, user_id: str) -> List[sms_enrichment.TxRow]:
         m = _ACCT_IN_NOTE_RE.search(r.notes or "")
         return m.group(1)[-4:] if m else None
 
+    # "Internal" = BOTH legs are the user's OWN app accounts. The bank's
+    # INTERNAL_TRANSFER label alone is NOT enough — it also covers same-bank
+    # transfers to OTHER people (their account last-4 is not one of ours), whose
+    # real name must be kept. So an own-account transfer is one whose counterpart
+    # resolves to an app account: a confirmed pair, or an "Acct: …last4" note whose
+    # last-4 is one of ours. This is exactly the set _statement_transfer_proposals
+    # can name, so no row is ever left both suppressed and nameless.
+    app_last4 = set(_account_name_map(db, user_id).keys())
+
+    def _is_internal(r):
+        if r.transfer_group_id or r.transfer_counterpart_account_id:
+            return True
+        cp = _cpref(r)
+        return bool(cp and cp in app_last4)
+
     return [
         sms_enrichment.TxRow(
             id=r.id, timestamp=r.timestamp,
@@ -2797,6 +2812,9 @@ def _statement_txrows(db: Session, user_id: str) -> List[sms_enrichment.TxRow]:
             row_index=r.statement_row_index,
             acct_refs=_refs(r),
             counterparty_ref=_cpref(r),
+            # Own-account transfer (counterpart is one of the user's app accounts):
+            # never SMS-named — it is labelled by its counterpart account instead.
+            is_internal_transfer=_is_internal(r),
         )
         for r in rows
     ]
@@ -2870,6 +2888,10 @@ def _statement_transfer_proposals(db: Session, user_id: str, stuck_ids, account_
     if not stuck_ids:
         return {}
     props = {}
+    # Direct id -> name for the confirmed counterpart account (strongest signal:
+    # transfer_linking paired both legs to real app accounts).
+    name_by_acct_id = {a.id: a.name for a in db.query(models.Account).filter(
+        models.Account.user_id == user_id).all()}
     txs = db.query(models.Transaction).filter(
         models.Transaction.id.in_(list(stuck_ids)),
         models.Transaction.user_id == user_id,
@@ -2877,13 +2899,17 @@ def _statement_transfer_proposals(db: Session, user_id: str, stuck_ids, account_
     for t in txs:
         if not sms_enrichment.is_generic_label(t.merchant):
             continue
-        blob = f"{t.transaction_type or ''} {t.notes or ''} {t.merchant or ''}"
-        if not re.search(r'transfer', blob, re.I):
-            continue
-        m = _ACCT_IN_NOTE_RE.search(t.notes or "")
-        if not m:
-            continue
-        name = account_names.get(m.group(1)[-4:])
+        # Prefer the confirmed counterpart app account; fall back to the statement's
+        # own 'Acct: …last4' note. Naming fires exactly when the counterpart resolves
+        # to an app account — the same test _statement_txrows uses to suppress the
+        # SMS name — so every suppressed own-account transfer gets an account label.
+        name = None
+        if t.transfer_counterpart_account_id:
+            name = name_by_acct_id.get(t.transfer_counterpart_account_id)
+        if not name:
+            m = _ACCT_IN_NOTE_RE.search(t.notes or "")
+            if m:
+                name = account_names.get(m.group(1)[-4:])
         if not name:
             continue
         new_name = f"Transfer {'→' if t.type == 'debit' else '←'} {name}"
@@ -3191,6 +3217,9 @@ def sms_enrich_apply(
     applied_at = datetime.utcnow()
     applied = 0
     failed = []
+    # App-account last-4 set, to tell an own-account transfer (named only by its
+    # counterpart account) from a same-bank transfer to another person (named).
+    _app_last4 = set(_account_name_map(db, current_user.id).keys())
 
     for item in payload.items:
         new_name = (item.new_merchant or "").strip()[:255]
@@ -3208,6 +3237,23 @@ def sms_enrich_apply(
             continue
         if tx.source != _GENERIC_STATEMENT_SOURCE:
             failed.append({"transaction_id": item.transaction_id, "reason": "not a statement transaction"})
+            continue
+        # Own-account transfers (counterpart is one of the user's app accounts) are
+        # labelled only by their counterpart account ("Transfer → <account>"), never
+        # by an SMS/statement merchant name. Reject anything else so a stale
+        # person-name proposal can't rename a transfer. A same-bank transfer to
+        # another PERSON (counterpart last-4 not ours) is not internal and is
+        # unaffected — it still takes the real name.
+        _cpm = _ACCT_IN_NOTE_RE.search(tx.notes or "")
+        _cp = _cpm.group(1)[-4:] if _cpm else None
+        is_internal = bool(
+            tx.transfer_group_id
+            or tx.transfer_counterpart_account_id
+            or (_cp and _cp in _app_last4)
+        )
+        if is_internal and not new_name.startswith("Transfer "):
+            failed.append({"transaction_id": item.transaction_id,
+                           "reason": "internal transfer — named by account only"})
             continue
         if not sms_enrichment.is_generic_label(tx.merchant):
             failed.append({"transaction_id": item.transaction_id, "reason": "label no longer generic"})

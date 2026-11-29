@@ -654,6 +654,10 @@ class TxRow:
     row_index: Optional[int] = None  # statement print order (= chronological), to order a same-day cluster
     acct_refs: frozenset = frozenset()  # last-4 of this row's account/card (+aliases), for instrument gating
     counterparty_ref: Optional[str] = None  # last-4 of the row's counterparty account (from statement notes)
+    is_internal_transfer: bool = False  # moves money between two of the user's OWN
+    # app accounts (bank-labelled INTERNAL_TRANSFER, or a confirmed counterpart
+    # account). Such a row is NEVER named from an SMS/statement counterparty — its
+    # label is always the counterpart account name (see _statement_transfer_proposals).
 
 
 @dataclass
@@ -827,6 +831,7 @@ def match(events: List[Event], txs: List[TxRow],
         "contested_row": 0,       # transaction matched by >1 money SMS (top-up guard)
         "already_named": 0,       # matched but current label not generic
         "no_match": 0,            # named SMS with zero transactions
+        "internal_transfer": 0,   # row is an own-account transfer -> never SMS-named
     }
 
     seen_tx = set()
@@ -841,6 +846,14 @@ def match(events: List[Event], txs: List[TxRow],
             skipped["ambiguous_sms"] += 1
             continue
         tx = mine[0]
+        # An own-account transfer is never named from an SMS/statement counterparty
+        # — its label is always the counterpart account name (set downstream by
+        # _statement_transfer_proposals). Suppress the proposal here, but leave the
+        # row in the pool so it still competes as before: the bijection/ambiguity
+        # safety is unchanged, we only decline to write a merchant name onto it.
+        if tx.is_internal_transfer:
+            skipped["internal_transfer"] += 1
+            continue
         # The row must be claimed by this SMS alone — a competing money SMS
         # (named or not) means we cannot tell which event this row is.
         if len(tx_cands[tx.id]) != 1:
@@ -893,6 +906,7 @@ def match(events: List[Event], txs: List[TxRow],
     tx_clusters: Dict = {}
     for t in txs:
         if (t.timestamp and t.timestamp.time() == _MIDNIGHT and is_generic_label(t.merchant)
+                and not t.is_internal_transfer
                 and t.id not in seen_tx and len(tx_cands[t.id]) > 1 and t.row_index is not None):
             tx_clusters.setdefault((round(t.amount, 2), t.timestamp.date(), t.type, t.bank), []).append(t)
     sms_clusters: Dict = {}

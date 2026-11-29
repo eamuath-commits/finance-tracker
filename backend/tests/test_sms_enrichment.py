@@ -613,3 +613,42 @@ class TestMessageId:
         b = self._sms_id("438F2635-7F23-8133-D605-2372AA7C9874", "2026-03-19 19:42:41",
                          "Debit Internal Transfer\nAmount:SAR 2000\nTo:SARAH ALALMAEE\nTo:2104\n26/3/19 19:42")
         assert len({e.guid for e in E.parse_exports([a, b])}) == 2                 # distinct messages, not deduped
+
+
+class TestInternalTransfersAreNeverSmsNamed:
+    """A transfer between the user's OWN app accounts must never receive a
+    person/merchant name from an SMS — its label is the counterpart account,
+    assigned elsewhere. The matcher just declines to name it."""
+
+    _RAW = _sms("2026-03-19 19:42:22",
+                "Debit Internal Transfer\nAmount:SAR 2000\nTo:SARAH ALALMAEE\nTo:6948\n26/3/19 19:42")
+
+    def test_internal_transfer_row_gets_no_proposal(self):
+        tx = E.TxRow(id="t1", timestamp=datetime(2026, 3, 19, 19, 42, 22),
+                     amount=2000.0, type="debit", merchant="محمد",
+                     is_internal_transfer=True)
+        res = E.match(E.parse_export(self._RAW), [tx])
+        assert res.proposals == []
+        assert res.skipped.get("internal_transfer") == 1
+
+    def test_same_row_without_the_flag_IS_named(self):
+        # Control: identical SMS + row, only the flag differs. Proves the gate is
+        # what suppresses the name, not some unrelated matcher rule.
+        tx = E.TxRow(id="t1", timestamp=datetime(2026, 3, 19, 19, 42, 22),
+                     amount=2000.0, type="debit", merchant="محمد",
+                     is_internal_transfer=False)
+        res = E.match(E.parse_export(self._RAW), [tx])
+        assert [p.new_merchant for p in res.proposals] == ["SARAH ALALMAEE"]
+
+    def test_internal_transfer_still_competes_as_a_blocker(self):
+        # The suppressed row must still block its SMS from naming a DIFFERENT
+        # same-amount/same-instant row — the bijection safety is unchanged.
+        internal = E.TxRow(id="t1", timestamp=datetime(2026, 3, 19, 19, 42, 22),
+                           amount=2000.0, type="debit", merchant="محمد",
+                           is_internal_transfer=True)
+        other = E.TxRow(id="t2", timestamp=datetime(2026, 3, 19, 19, 42, 22),
+                        amount=2000.0, type="debit", merchant="سارة",
+                        is_internal_transfer=False)
+        res = E.match(E.parse_export(self._RAW), [internal, other])
+        # One SMS, two candidate rows -> ambiguous -> names neither.
+        assert res.proposals == []
