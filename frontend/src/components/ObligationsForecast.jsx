@@ -151,22 +151,29 @@ const ObligationsForecast = ({ categoryFilter, obligations = [], payments = {}, 
         { offset: monthOffset, label: getMonthLabel(monthOffset), short: getMonthShort(monthOffset), key: getMonthKey(monthOffset), billingDate: getBillingDateStr(monthOffset), periodRange: getPeriodRange(monthOffset), isPrev: false, isSelected: true, isNext: false },
     ], [monthOffset, periodStartDay]);
 
+    // Refetch the forecast whenever the parent's data changes. `payments` is a
+    // fresh object on every parent fetchData() (which runs after any pay / budget /
+    // obligation edit), so a forecast edit reflects here immediately instead of
+    // only after the view remounts or a page reload — the previous [] deps fetched
+    // once on mount and never again. The spinner is shown only on the first load
+    // (initial `loading` state), so refetches update in place without flashing.
+    // Category expansion is initialised by the oblCategories effect below, so it is
+    // not reset here on each refetch.
     useEffect(() => {
+        let cancelled = false;
         const fetchForecast = async () => {
-            setLoading(true);
             try {
                 const res = await api.get(`${API_URL}/obligations/forecast?months_ahead=1`);
-                setForecast(res.data);
-                const cats = new Set((res.data.obligations || []).map(o => o.category));
-                setExpandedCats(cats);
+                if (!cancelled) setForecast(res.data);
             } catch (e) {
                 console.error('Failed to fetch forecast', e);
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
         fetchForecast();
-    }, []);
+        return () => { cancelled = true; };
+    }, [payments]);
 
     // Close popover on click outside
     useEffect(() => {
