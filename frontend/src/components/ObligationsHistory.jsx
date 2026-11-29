@@ -75,13 +75,25 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
     };
 
     const initial = monthOffset !== undefined ? computeMonthFromOffset(monthOffset) : { year: 'All', month: 'All' };
-    const [selectedYear, setSelectedYear] = useState(initial.year);
-    const [selectedMonth, setSelectedMonth] = useState(initial.month);
-    const [selectedCategory, setSelectedCategory] = useState('All');
-    const [selectedStatus, setSelectedStatus] = useState('All');
+    // Restore the last-used filters so they survive a page refresh. Fall back to the
+    // month the parent's navigation is on (monthOffset) for year/month, 'All' otherwise.
+    const _lsGet = (k, fallback) => { try { return localStorage.getItem(k) ?? fallback; } catch { return fallback; } };
+    const [selectedYear, setSelectedYear] = useState(() => _lsGet('oblPayFilterYear', initial.year));
+    const [selectedMonth, setSelectedMonth] = useState(() => _lsGet('oblPayFilterMonth', initial.month));
+    const [selectedCategory, setSelectedCategory] = useState(() => _lsGet('oblPayFilterCategory', 'All'));
+    const [selectedStatus, setSelectedStatus] = useState(() => _lsGet('oblPayFilterStatus', 'All'));
 
-    // Sync with parent month navigation arrows
+    // Persist each filter so a refresh keeps the selection.
+    useEffect(() => { try { localStorage.setItem('oblPayFilterYear', selectedYear); } catch {} }, [selectedYear]);
+    useEffect(() => { try { localStorage.setItem('oblPayFilterMonth', selectedMonth); } catch {} }, [selectedMonth]);
+    useEffect(() => { try { localStorage.setItem('oblPayFilterCategory', selectedCategory); } catch {} }, [selectedCategory]);
+    useEffect(() => { try { localStorage.setItem('oblPayFilterStatus', selectedStatus); } catch {} }, [selectedStatus]);
+
+    // Follow the parent's month-navigation arrows — but NOT on the first render, so a
+    // refresh keeps the saved month instead of being overwritten back to monthOffset.
+    const didSyncMount = useRef(false);
     useEffect(() => {
+        if (!didSyncMount.current) { didSyncMount.current = true; return; }
         if (monthOffset !== undefined) {
             const { year, month } = computeMonthFromOffset(monthOffset);
             setSelectedYear(year);
