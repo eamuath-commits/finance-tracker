@@ -89,11 +89,16 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
     useEffect(() => { try { localStorage.setItem('oblPayFilterCategory', selectedCategory); } catch {} }, [selectedCategory]);
     useEffect(() => { try { localStorage.setItem('oblPayFilterStatus', selectedStatus); } catch {} }, [selectedStatus]);
 
-    // Follow the parent's month-navigation arrows — but NOT on the first render, so a
-    // refresh keeps the saved month instead of being overwritten back to monthOffset.
-    const didSyncMount = useRef(false);
+    // Follow the parent's month-navigation arrows, but ONLY on a real change of
+    // monthOffset — never on mount, so a refresh keeps the saved month. A boolean
+    // "skip first run" flag is NOT enough: React StrictMode double-invokes mount
+    // effects, and the second invocation would run the sync and clobber the restored
+    // filter. Track the last synced value in a ref (initialised to the current one)
+    // and sync only when it actually differs.
+    const lastMonthOffset = useRef(monthOffset);
     useEffect(() => {
-        if (!didSyncMount.current) { didSyncMount.current = true; return; }
+        if (monthOffset === lastMonthOffset.current) return;
+        lastMonthOffset.current = monthOffset;
         if (monthOffset !== undefined) {
             const { year, month } = computeMonthFromOffset(monthOffset);
             setSelectedYear(year);
