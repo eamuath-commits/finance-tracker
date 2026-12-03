@@ -602,7 +602,7 @@ const Dashboard = () => {
 
             {/* Edit Transaction Modal */}
             {showTransactionModal && (
-                <Modal title="Edit Transaction" onClose={() => setShowTransactionModal(false)}>
+                <Modal isOpen={showTransactionModal} title="Edit Transaction" onClose={() => setShowTransactionModal(false)}>
                     <form onSubmit={handleSaveTransaction} className="space-y-4">
                         <p className="text-gray-400 text-sm mb-2">Assign a category to this transaction.</p>
                         <input type="text" placeholder="Category (e.g. Food, Transport)" className={inputClass} value={transactionForm.category} onChange={e => setTransactionForm({ ...transactionForm, category: e.target.value })} />

@@ -323,7 +323,7 @@ const Loans = () => {
 
             {/* --- MODAL --- */}
             {showLoanModal && (
-                <Modal title={editingId ? "Edit Loan" : "Add New Loan"} onClose={() => setShowLoanModal(false)}>
+                <Modal isOpen={showLoanModal} title={editingId ? "Edit Loan" : "Add New Loan"} onClose={() => setShowLoanModal(false)}>
                     <form onSubmit={handleSaveLoan} className="space-y-4">
                         <input type="text" placeholder="Loan Name" required className={inputClass} value={loanForm.name} onChange={e => setLoanForm({ ...loanForm, name: e.target.value })} />
                         <input type="number" placeholder="Principal Amount" required className={inputClass} value={loanForm.principal_amount} onChange={e => setLoanForm({ ...loanForm, principal_amount: e.target.value })} />
