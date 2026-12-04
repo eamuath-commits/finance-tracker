@@ -12,9 +12,9 @@ const MainLayout = () => {
             <Sidebar isOpen={sidebarOpen} onToggle={setSidebarOpen} />
 
             {/* Main Content Area */}
-            <div className="flex-1 md:ml-64 flex flex-col min-h-screen">
+            <div className="flex-1 max-md:min-w-0 md:ml-64 flex flex-col min-h-screen">
                 {/* Mobile Top Bar */}
-                <header className="md:hidden sticky top-0 z-30 bg-slate-900/95 border-b border-slate-800 px-4 py-3 flex items-center gap-3 safe-area-top"
+                <header className="md:hidden sticky top-0 z-30 bg-slate-900/95 border-b border-slate-800 px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] flex items-center gap-3"
                     style={{ WebkitBackdropFilter: 'blur(12px)', backdropFilter: 'blur(12px)' }}
                 >
                     <button

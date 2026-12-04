@@ -5,6 +5,12 @@ import { Plus, Edit2, Trash2, Search } from 'lucide-react';
 import { inputClass } from '../components/UI';
 import { useConfirm } from '../components/ConfirmProvider';
 
+// --- Presentational helpers shared by the desktop table and the phone card list ---
+const categoryTypeLabel = (cat) => (cat.type === 'BOTH' || !cat.type ? 'SHARED' : cat.type);
+const categoryTypeColorClass = (cat) => (cat.type === 'OBLIGATION' ? 'text-blue-400' : cat.type === 'TRANSACTION' ? 'text-purple-400' : 'text-gray-500');
+const categoryCountBadgeClass = (cat) =>
+    `inline-flex items-center justify-center min-w-[2rem] px-2 py-0.5 rounded-full text-xs font-medium ${cat.transaction_count > 0 ? 'bg-blue-900/40 text-blue-300 cursor-pointer hover:bg-blue-800/50 transition-colors' : 'bg-slate-700/50 text-gray-500'}`;
+
 const Categories = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const navigate = useNavigate();
@@ -114,6 +120,9 @@ const Categories = () => {
         }
     };
 
+    // Same navigation the table's name / count cells perform (shared with the phone cards)
+    const openCategoryTransactions = (cat) => navigate(`/transactions?category=${encodeURIComponent(cat.name)}`);
+
     if (loading && categories.length === 0) return <div className="p-10 text-white">Loading...</div>;
 
     return (
@@ -127,19 +136,21 @@ const Categories = () => {
             <div className="max-w-4xl mx-auto animate-fade-in-up">
 
                 {/* Tabs */}
-                <div className="flex space-x-1 bg-slate-800/50 p-1 rounded-lg mb-6 w-fit border border-slate-700">
+                <div className="max-md:overflow-x-auto tab-scroll max-md:-mx-4 max-md:px-4 mb-6">
+                <div className="flex space-x-1 bg-slate-800/50 p-1 rounded-lg w-fit border border-slate-700">
                     <button
                         onClick={() => setActiveTab('OBLIGATION')}
-                        className={`px-4 py-2 rounded-md text-sm font-medium transition ${activeTab === 'OBLIGATION' ? 'bg-blue-600 text-white shadow' : 'text-gray-400 hover:text-white'}`}
+                        className={`px-4 py-2 rounded-md text-sm font-medium transition max-md:whitespace-nowrap max-md:min-h-[40px] ${activeTab === 'OBLIGATION' ? 'bg-blue-600 text-white shadow' : 'text-gray-400 hover:text-white'}`}
                     >
                         Obligation Categories
                     </button>
                     <button
                         onClick={() => setActiveTab('TRANSACTION')}
-                        className={`px-4 py-2 rounded-md text-sm font-medium transition ${activeTab === 'TRANSACTION' ? 'bg-purple-600 text-white shadow' : 'text-gray-400 hover:text-white'}`}
+                        className={`px-4 py-2 rounded-md text-sm font-medium transition max-md:whitespace-nowrap max-md:min-h-[40px] ${activeTab === 'TRANSACTION' ? 'bg-purple-600 text-white shadow' : 'text-gray-400 hover:text-white'}`}
                     >
                         Transaction Categories
                     </button>
+                </div>
                 </div>
 
                 {/* Search Filter */}
@@ -160,27 +171,161 @@ const Categories = () => {
                 </div>
 
                 {/* Add Category Card */}
-                <div className="bg-slate-800 rounded-xl border border-slate-700 p-6 mb-8">
-                    <h3 className="text-xl font-bold text-white mb-4">Add New {activeTab === 'OBLIGATION' ? 'Obligation' : 'Transaction'} Category</h3>
-                    <form onSubmit={handleAddCategory} className="flex gap-4">
+                <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 md:p-6 mb-6 md:mb-8">
+                    <h3 className="text-lg md:text-xl font-bold text-white mb-3 md:mb-4">Add New {activeTab === 'OBLIGATION' ? 'Obligation' : 'Transaction'} Category</h3>
+                    <form onSubmit={handleAddCategory} className="flex gap-2 md:gap-4">
                         <input
                             type="text"
                             placeholder={`e.g. ${activeTab === 'OBLIGATION' ? 'Housing, Loans' : 'Coffee, Shopping'}`}
-                            className={`${inputClass} flex-1`}
+                            className={`${inputClass} flex-1 max-md:min-w-0`}
                             value={newCategoryName}
                             onChange={e => setNewCategoryName(e.target.value)}
                         />
                         <button
                             type="submit"
-                            className={`${activeTab === 'OBLIGATION' ? 'bg-blue-600 hover:bg-blue-500' : 'bg-purple-600 hover:bg-purple-500'} text-white px-6 py-2 rounded-lg font-medium flex items-center gap-2 transition-colors`}
+                            className={`${activeTab === 'OBLIGATION' ? 'bg-blue-600 hover:bg-blue-500' : 'bg-purple-600 hover:bg-purple-500'} text-white px-4 md:px-6 py-2 rounded-lg font-medium flex items-center gap-2 transition-colors max-md:shrink-0 max-md:min-h-[40px]`}
                         >
                             <Plus size={20} /> Add
                         </button>
                     </form>
                 </div>
 
-                {/* Categories List */}
-                <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden shadow-lg">
+                {/* Categories List — phone (< md): stacked cards with the same rows and actions as the table below */}
+                <div className="md:hidden space-y-2">
+                    {/* Sort controls (the table's sortable column headers) */}
+                    <div className="flex items-center gap-2 text-xs text-gray-400">
+                        <span>Sort</span>
+                        <button
+                            type="button"
+                            onClick={() => handleSort('name')}
+                            aria-pressed={sortColumn === 'name'}
+                            className={`min-h-[40px] px-3 rounded-lg border text-sm ${sortColumn === 'name' ? 'bg-slate-800 border-slate-600 text-white' : 'border-slate-700 text-gray-400'}`}
+                        >
+                            Name {sortColumn === 'name' && <span className="text-blue-400">{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleSort('transactions')}
+                            aria-pressed={sortColumn === 'transactions'}
+                            className={`min-h-[40px] px-3 rounded-lg border text-sm ${sortColumn === 'transactions' ? 'bg-slate-800 border-slate-600 text-white' : 'border-slate-700 text-gray-400'}`}
+                        >
+                            Transactions {sortColumn === 'transactions' && <span className="text-blue-400">{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                        </button>
+                    </div>
+
+                    {filteredCategories.map(cat => {
+                        const isEditing = editingCategory?.id === cat.id;
+                        return (
+                            <div key={cat.id} className="bg-slate-800 border border-slate-700 rounded-xl p-3">
+                                {isEditing ? (
+                                    <form
+                                        className="space-y-2"
+                                        onSubmit={(e) => {
+                                            e.preventDefault();
+                                            // Same call the table input makes on Enter
+                                            handleUpdateCategory(cat.id, { name: e.currentTarget.elements.categoryName.value });
+                                        }}
+                                    >
+                                        <input
+                                            type="text"
+                                            name="categoryName"
+                                            aria-label="Category name"
+                                            dir="auto"
+                                            className={`${inputClass} text-sm`}
+                                            defaultValue={cat.name}
+                                            autoFocus
+                                        />
+                                        <select
+                                            aria-label="Category type"
+                                            className="w-full min-h-[40px] bg-slate-800 text-white text-sm rounded-lg px-2 border border-slate-600 outline-none focus:border-blue-500"
+                                            value={cat.type || 'BOTH'}
+                                            onChange={(e) => handleUpdateCategory(cat.id, { type: e.target.value })}
+                                        >
+                                            <option value="BOTH">SHARED</option>
+                                            <option value="OBLIGATION">OBLIGATION</option>
+                                            <option value="TRANSACTION">TRANSACTION</option>
+                                        </select>
+                                        <div className="flex gap-2">
+                                            <button
+                                                type="submit"
+                                                className="flex-1 min-h-[40px] flex items-center justify-center px-3 text-sm font-medium text-white bg-blue-600 rounded-lg"
+                                            >
+                                                Save name
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditingCategory(null)}
+                                                className="flex-1 min-h-[40px] flex items-center justify-center px-3 text-sm font-medium text-gray-300 bg-slate-700/50 rounded-lg"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDeleteCategory(cat.id)}
+                                                aria-label={`Delete ${cat.name}`}
+                                                className="min-h-[40px] min-w-[40px] flex items-center justify-center px-3 text-red-400 bg-slate-700/50 rounded-lg"
+                                            >
+                                                <Trash2 size={16} />
+                                            </button>
+                                        </div>
+                                    </form>
+                                ) : (
+                                    <>
+                                        <div className="flex items-center gap-3">
+                                            <div className="min-w-0 flex-1 flex">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openCategoryTransactions(cat)}
+                                                    aria-label={`View ${cat.transaction_count || 0} transactions in ${cat.name}`}
+                                                    className="min-w-0 min-h-[40px] flex items-center text-left text-blue-400 font-medium"
+                                                >
+                                                    <span className="min-w-0 truncate" dir="auto">{cat.name}</span>
+                                                </button>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => cat.transaction_count > 0 && openCategoryTransactions(cat)}
+                                                aria-label={`${cat.transaction_count || 0} transactions`}
+                                                className="shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
+                                            >
+                                                <span className={`${categoryCountBadgeClass(cat)} tabular-nums whitespace-nowrap`}>
+                                                    {cat.transaction_count || 0}
+                                                </span>
+                                            </button>
+                                        </div>
+                                        <p className="text-xs uppercase">
+                                            <span className={categoryTypeColorClass(cat)}>{categoryTypeLabel(cat)}</span>
+                                            <span className="text-gray-500 normal-case"> · {cat.transaction_count || 0} transactions</span>
+                                        </p>
+                                        <div className="mt-2 flex gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditingCategory(cat)}
+                                                className="flex-1 min-h-[40px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-blue-400 bg-slate-700/50 rounded-lg"
+                                            >
+                                                <Edit2 size={16} /> Edit
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDeleteCategory(cat.id)}
+                                                className="flex-1 min-h-[40px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-red-400 bg-slate-700/50 rounded-lg"
+                                            >
+                                                <Trash2 size={16} /> Delete
+                                            </button>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        );
+                    })}
+
+                    {filteredCategories.length === 0 && (
+                        <p className="px-3 py-8 text-center text-sm text-gray-500 italic">No categories found for {activeTab.toLowerCase()}.</p>
+                    )}
+                </div>
+
+                {/* Categories List — desktop (md+): original table */}
+                <div className="hidden md:block bg-slate-800 rounded-xl border border-slate-700 overflow-hidden shadow-lg">
                     <table className="min-w-full divide-y divide-slate-700">
                         <thead className="bg-slate-900">
                             <tr>
@@ -223,7 +368,7 @@ const Categories = () => {
                                         ) : (
                                             <span
                                                 className="text-blue-400 font-medium cursor-pointer hover:text-blue-300 hover:underline transition-colors"
-                                                onClick={() => navigate(`/transactions?category=${encodeURIComponent(cat.name)}`)}
+                                                onClick={() => openCategoryTransactions(cat)}
                                                 title={`View ${cat.transaction_count || 0} transactions`}
                                             >
                                                 {cat.name}
@@ -244,17 +389,17 @@ const Categories = () => {
                                             </select>
                                         ) : (
                                             <span
-                                                className={`cursor-pointer hover:text-white ${cat.type === 'OBLIGATION' ? 'text-blue-400' : cat.type === 'TRANSACTION' ? 'text-purple-400' : 'text-gray-500'}`}
+                                                className={`cursor-pointer hover:text-white ${categoryTypeColorClass(cat)}`}
                                                 onClick={() => setEditingCategory(cat)} // valid shortcut to start edit
                                             >
-                                                {cat.type === 'BOTH' || !cat.type ? 'SHARED' : cat.type}
+                                                {categoryTypeLabel(cat)}
                                             </span>
                                         )}
                                     </td>
                                     <td className="px-6 py-4 text-center">
                                         <span
-                                            className={`inline-flex items-center justify-center min-w-[2rem] px-2 py-0.5 rounded-full text-xs font-medium ${cat.transaction_count > 0 ? 'bg-blue-900/40 text-blue-300 cursor-pointer hover:bg-blue-800/50 transition-colors' : 'bg-slate-700/50 text-gray-500'}`}
-                                            onClick={() => cat.transaction_count > 0 && navigate(`/transactions?category=${encodeURIComponent(cat.name)}`)}
+                                            className={categoryCountBadgeClass(cat)}
+                                            onClick={() => cat.transaction_count > 0 && openCategoryTransactions(cat)}
                                         >
                                             {cat.transaction_count || 0}
                                         </span>
@@ -264,6 +409,7 @@ const Categories = () => {
                                             onClick={() => setEditingCategory(cat)}
                                             className="text-blue-400 hover:text-white transition-colors"
                                             title="Rename"
+                                            aria-label={`Rename ${cat.name}`}
                                         >
                                             <Edit2 size={18} />
                                         </button>
@@ -271,6 +417,7 @@ const Categories = () => {
                                             onClick={() => handleDeleteCategory(cat.id)}
                                             className="text-red-400 hover:text-red-300 transition-colors"
                                             title="Delete"
+                                            aria-label={`Delete ${cat.name}`}
                                         >
                                             <Trash2 size={18} />
                                         </button>

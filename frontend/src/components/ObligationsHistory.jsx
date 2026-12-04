@@ -4,7 +4,7 @@ import { formatCurrency, selectClass, Modal } from '../components/UI';
 import TransactionDetailModal from '../components/TransactionDetailModal';
 import TransactionSelectorModal from '../components/TransactionSelectorModal';
 import { CATEGORY_ICONS, CATEGORY_COLORS, CategoryHeader, CategorySectionWrapper } from './categoryStyles';
-import { Search, ArrowUpDown, ArrowUp, ArrowDown, Filter, Download, Link2, LinkIcon, Unlink, CheckCircle, Eye, List, LayoutGrid, PlusCircle, ArrowUpRight, Clock, DollarSign, MessageSquare, Box, AlertTriangle, Calendar } from 'lucide-react';
+import { Search, ArrowUpDown, ArrowUp, ArrowDown, Filter, Download, Link2, LinkIcon, Unlink, CheckCircle, Eye, List, LayoutGrid, PlusCircle, ArrowUpRight, Clock, DollarSign, MessageSquare, Box, AlertTriangle, Calendar, Pencil, Trash2 } from 'lucide-react';
 import { exportToCSV } from '../utils/csvExport';
 import { useConfirm } from './ConfirmProvider';
 
@@ -42,6 +42,8 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
     const [expandedSms, setExpandedSms] = useState(null);
     const [payMenuId, setPayMenuId] = useState(null); // which item's pay menu is open
     const payMenuRef = useRef(null);
+    // Phone layout only: which card has its inline pay options expanded (presentational).
+    const [mobilePayMenuId, setMobilePayMenuId] = useState(null);
 
     // Close pay menu on click outside
     useEffect(() => {
@@ -253,7 +255,7 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
     let totalSubtext = (
         <div className="flex flex-col gap-0.5 mt-1">
             <span className="text-white font-semibold">{obligations.length} Obligations</span>
-            <span className="flex items-center gap-1 text-[10px] opacity-80">
+            <span className="flex flex-wrap md:flex-nowrap items-center gap-1 text-[12px] md:text-[10px] opacity-80">
                 <span className="text-emerald-400">{formatCurrency(visiblePaid)} Paid</span>
                 <span>·</span>
                 <span className="text-blue-400">{formatCurrency(totalBudget)} Budget</span>
@@ -657,33 +659,90 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
         });
     };
 
+    // Per-row derived values, computed once here so the desktop table row and the
+    // phone card show the same due date, amounts and linked transactions.
+    const describeRow = (item) => {
+        const isPaid = item.type === 'payment';
+        const isPlanned = item.type === 'planned';
+        const oblForRow = obligations?.find(o => o.id === item.obligation_id);
+        // The obligation's due date for this billing month.
+        const bmKey = (item.billing_month || '').substring(0, 7);
+        const mmMatch = /^(\d{4})-(\d{2})$/.exec(bmKey);
+        let dueDateStr = '';
+        if (mmMatch && oblForRow) {
+            // A bill paid in arrears posts billing_offset_months after
+            // its service month, so show the due date in that PAYMENT
+            // month. Prefer the configured match-day window as a range
+            // ("10–20 Jun"), else the single due day.
+            // Salary cycle starts on the 25th: a due day >= 25 falls in the
+            // selected month, a day < 25 falls in the NEXT calendar month
+            // (e.g. in the October cycle, day 4 is Nov 4). billing_offset_months
+            // shifts the base cycle for bills paid a further month late.
+            const CYCLE_START = cycleStartDay;
+            const off = oblForRow.billing_offset_months || 0;
+            const baseY = Number(mmMatch[1]), baseMo = Number(mmMatch[2]) - 1 + off;
+            const cycleDate = (day) => new Date(baseY, baseMo + (day >= CYCLE_START ? 0 : 1), day);
+            const mon = (d) => d.toLocaleDateString('en-GB', { month: 'short' });
+            const df = oblForRow.match_day_from, dt = oblForRow.match_day_to;
+            if (df && dt) {
+                const s = cycleDate(df), e = cycleDate(dt);
+                dueDateStr = s.getMonth() === e.getMonth()
+                    ? `${df}–${dt} ${mon(s)}`
+                    : `${df} ${mon(s)} – ${dt} ${mon(e)}`;
+            } else if (oblForRow.due_day) {
+                dueDateStr = cycleDate(oblForRow.due_day)
+                    .toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+            }
+        }
+        // Warn when the linked transactions don't add up to the payment.
+        const linkedSum = (item.linked_transactions || []).reduce((s, t) => s + (t.amount || 0), 0);
+        const amountMismatch = isPaid && (item.linked_transactions || []).length > 0
+            && Math.abs(linkedSum - (item.amount || 0)) > 0.01;
+        // Amount = the BUDGET (what you planned); `actual` is what the linked
+        // transaction(s) actually paid, `over` the difference.
+        const budget = isPaid ? (item.planned_amount ?? oblForRow?.amount ?? item.amount) : item.amount;
+        const actual = isPaid ? (linkedSum > 0 ? linkedSum : item.amount) : null;
+        const over = (isPaid && budget) ? (actual - budget) : 0;
+        // Show ALL linked transactions — junction links AND the legacy
+        // single link, merged — so a paid row always shows every linked
+        // transaction (matching the paid amount), exactly like manual
+        // linking. A payment can carry both mechanisms at once, and the
+        // old if/else-if hid the legacy one whenever a junction link existed.
+        const junctionTxs = item.linked_transactions || [];
+        const junctionIds = new Set(junctionTxs.map(t => t.id));
+        const legacyTx = (item.transaction_id && item.linked_transaction && !junctionIds.has(item.linked_transaction.id))
+            ? [{ ...item.linked_transaction, _legacy: true }] : [];
+        const allTxs = [...junctionTxs, ...legacyTx];
+        return { isPaid, isPlanned, oblForRow, dueDateStr, linkedSum, amountMismatch, budget, actual, over, allTxs };
+    };
+
     return (
         <div className="animate-fade-in-up space-y-4">
             {/* Summary Cards — matches Manager tab gradient style */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="bg-gradient-to-br from-blue-900/30 to-slate-900/90 backdrop-blur-sm border border-blue-500/20 rounded-xl p-4 shadow-lg">
-                    <p className="text-[10px] text-blue-400 uppercase tracking-wider font-semibold mb-1">{totalLabel}</p>
-                    <p className="text-2xl font-bold text-white font-mono">{formatCurrency(totalDisplay)}</p>
-                    <div className="text-[10px] text-blue-400/60 mt-1">{totalSubtext}</div>
+                <div className="bg-gradient-to-br from-blue-900/30 to-slate-900/90 backdrop-blur-sm border border-blue-500/20 rounded-xl p-3 md:p-4 shadow-lg">
+                    <p className="text-[12px] md:text-[10px] text-blue-400 uppercase tracking-wider font-semibold mb-1">{totalLabel}</p>
+                    <p className="text-xl md:text-2xl font-bold text-white font-mono">{formatCurrency(totalDisplay)}</p>
+                    <div className="text-[12px] md:text-[10px] text-blue-400/60 mt-1">{totalSubtext}</div>
                 </div>
 
-                <div className="bg-gradient-to-br from-emerald-900/20 to-slate-900/90 backdrop-blur-sm border border-emerald-500/20 rounded-xl p-4 shadow-lg">
-                    <p className="text-[10px] text-emerald-400 uppercase tracking-wider font-semibold mb-1">Paid</p>
-                    <p className="text-2xl font-bold text-white font-mono">{formatCurrency(visiblePaid)}</p>
-                    <p className="text-[10px] text-emerald-400/60 mt-1">{sorted.length} payment records</p>
+                <div className="bg-gradient-to-br from-emerald-900/20 to-slate-900/90 backdrop-blur-sm border border-emerald-500/20 rounded-xl p-3 md:p-4 shadow-lg">
+                    <p className="text-[12px] md:text-[10px] text-emerald-400 uppercase tracking-wider font-semibold mb-1">Paid</p>
+                    <p className="text-xl md:text-2xl font-bold text-white font-mono">{formatCurrency(visiblePaid)}</p>
+                    <p className="text-[12px] md:text-[10px] text-emerald-400/60 mt-1">{sorted.length} payment records</p>
                 </div>
 
-                <div className="bg-gradient-to-br from-amber-900/20 to-slate-900/90 backdrop-blur-sm border border-amber-500/20 rounded-xl p-4 shadow-lg">
-                    <p className="text-[10px] text-amber-400 uppercase tracking-wider font-semibold mb-1">Left to pay</p>
-                    <p className="text-2xl font-bold text-white font-mono">{formatCurrency(totalBudget)}</p>
-                    <p className="text-[10px] text-amber-400/60 mt-1">{allItems.filter(i => i.type === 'planned').length} pending obligations</p>
+                <div className="bg-gradient-to-br from-amber-900/20 to-slate-900/90 backdrop-blur-sm border border-amber-500/20 rounded-xl p-3 md:p-4 shadow-lg">
+                    <p className="text-[12px] md:text-[10px] text-amber-400 uppercase tracking-wider font-semibold mb-1">Left to pay</p>
+                    <p className="text-xl md:text-2xl font-bold text-white font-mono">{formatCurrency(totalBudget)}</p>
+                    <p className="text-[12px] md:text-[10px] text-amber-400/60 mt-1">{allItems.filter(i => i.type === 'planned').length} pending obligations</p>
                 </div>
             </div>
 
             {/* Progress: how much of this month's commitment is paid */}
             {selectedYear !== 'All' && selectedMonth !== 'All' && totalDisplay > 0 && (
                 <div className="px-1">
-                    <div className="flex items-center justify-between text-[10px] text-slate-500 mb-1">
+                    <div className="flex items-center justify-between text-[12px] md:text-[10px] text-slate-500 mb-1">
                         <span>{months.find(m => m.value === selectedMonth)?.label} {selectedYear} — {allItems.filter(i => i.type === 'payment').length} of {allItems.length} paid</span>
                         <span className="font-mono">{Math.round((visiblePaid / totalDisplay) * 100)}%</span>
                     </div>
@@ -695,31 +754,31 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
 
             {/* Toolbar — matches Manager tab */}
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2 flex-wrap">
-                    <div className="relative">
+                <div className="grid grid-cols-2 md:flex items-center gap-2 flex-wrap w-full md:w-auto">
+                    <div className="relative col-span-2">
                         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
                         <input
                             type="text"
                             placeholder="Search..."
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
-                            className="bg-slate-800/80 border border-slate-700/50 rounded-lg pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-blue-500/50 transition w-48"
+                            className="bg-slate-800/80 border border-slate-700/50 rounded-lg pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-blue-500/50 transition w-full md:w-48"
                         />
                     </div>
-                    <select className={compactSelect} value={selectedYear} onChange={(e) => setSelectedYear(e.target.value)}>
+                    <select className={`${compactSelect} w-full md:w-auto`} value={selectedYear} onChange={(e) => setSelectedYear(e.target.value)}>
                         <option value="All">All Years</option>
                         {years.map(y => <option key={y} value={y}>{y}</option>)}
                     </select>
-                    <select className={compactSelect} value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)}>
+                    <select className={`${compactSelect} w-full md:w-auto`} value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)}>
                         <option value="All">All Months</option>
                         {months.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
                     </select>
-                    <select className={compactSelect} value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)}>
+                    <select className={`${compactSelect} w-full md:w-auto`} value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)}>
                         <option value="All">All Status</option>
                         <option value="Paid">Paid</option>
                         <option value="BUDGET">Budget</option>
                     </select>
-                    <select className={compactSelect} value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)}>
+                    <select className={`${compactSelect} w-full md:w-auto`} value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)}>
                         <option value="All">All Categories</option>
                         {categories.map(c => <option key={c} value={c}>{c}</option>)}
                     </select>
@@ -762,7 +821,8 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
                                 />
 
                                 {!isCollapsed && (
-                                        <div className="overflow-x-auto mobile-scroll">
+                                    <>
+                                        <div className="hidden md:block overflow-x-auto mobile-scroll">
                                         <table className="w-full text-left">
                                             <thead className="bg-slate-800/30">
                                                 <tr className="text-[8px] uppercase font-bold text-slate-500">
@@ -775,42 +835,7 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
                                             </thead>
                                             <tbody>
                                                 {group.items.map((item, idx) => {
-                                                    const isPaid = item.type === 'payment';
-                                                    const isPlanned = item.type === 'planned';
-                                                    const oblForRow = obligations?.find(o => o.id === item.obligation_id);
-                                                    // The obligation's due date for this billing month.
-                                                    const bmKey = (item.billing_month || '').substring(0, 7);
-                                                    const mmMatch = /^(\d{4})-(\d{2})$/.exec(bmKey);
-                                                    let dueDateStr = '';
-                                                    if (mmMatch && oblForRow) {
-                                                        // A bill paid in arrears posts billing_offset_months after
-                                                        // its service month, so show the due date in that PAYMENT
-                                                        // month. Prefer the configured match-day window as a range
-                                                        // ("10–20 Jun"), else the single due day.
-                                                        // Salary cycle starts on the 25th: a due day >= 25 falls in the
-                                                        // selected month, a day < 25 falls in the NEXT calendar month
-                                                        // (e.g. in the October cycle, day 4 is Nov 4). billing_offset_months
-                                                        // shifts the base cycle for bills paid a further month late.
-                                                        const CYCLE_START = cycleStartDay;
-                                                        const off = oblForRow.billing_offset_months || 0;
-                                                        const baseY = Number(mmMatch[1]), baseMo = Number(mmMatch[2]) - 1 + off;
-                                                        const cycleDate = (day) => new Date(baseY, baseMo + (day >= CYCLE_START ? 0 : 1), day);
-                                                        const mon = (d) => d.toLocaleDateString('en-GB', { month: 'short' });
-                                                        const df = oblForRow.match_day_from, dt = oblForRow.match_day_to;
-                                                        if (df && dt) {
-                                                            const s = cycleDate(df), e = cycleDate(dt);
-                                                            dueDateStr = s.getMonth() === e.getMonth()
-                                                                ? `${df}–${dt} ${mon(s)}`
-                                                                : `${df} ${mon(s)} – ${dt} ${mon(e)}`;
-                                                        } else if (oblForRow.due_day) {
-                                                            dueDateStr = cycleDate(oblForRow.due_day)
-                                                                .toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-                                                        }
-                                                    }
-                                                    // Warn when the linked transactions don't add up to the payment.
-                                                    const linkedSum = (item.linked_transactions || []).reduce((s, t) => s + (t.amount || 0), 0);
-                                                    const amountMismatch = isPaid && (item.linked_transactions || []).length > 0
-                                                        && Math.abs(linkedSum - (item.amount || 0)) > 0.01;
+                                                    const { isPaid, isPlanned, dueDateStr, amountMismatch, budget, over, allTxs } = describeRow(item);
 
                                                     return (
                                                         <tr key={`${item.id}-${idx}`} className={`border-b border-slate-700/20 hover:bg-slate-800/50 transition-colors group ${isPlanned ? 'bg-amber-900/5' : ''}`}>
@@ -869,9 +894,7 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
                                                                 under the name) is what was actually paid, with over/under here. */}
                                                             <td className={`px-3 py-2 text-right font-mono text-[12px] font-medium ${isPaid ? 'text-emerald-400' : 'text-amber-400'}`}>
                                                                 {(() => {
-                                                                    const budget = isPaid ? (item.planned_amount ?? oblForRow?.amount ?? item.amount) : item.amount;
-                                                                    const actual = isPaid ? (linkedSum > 0 ? linkedSum : item.amount) : null;
-                                                                    const over = (isPaid && budget) ? (actual - budget) : 0;
+                                                                    // budget / over come from describeRow.
                                                                     return (
                                                                         <div className="flex flex-col items-end">
                                                                             <span className="inline-flex items-center gap-1 justify-end">
@@ -916,16 +939,7 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
                                                                         )}
                                                                     </div>
                                                                 ) : (() => {
-                                                                    // Show ALL linked transactions — junction links AND the legacy
-                                                                    // single link, merged — so a paid row always shows every linked
-                                                                    // transaction (matching the paid amount), exactly like manual
-                                                                    // linking. A payment can carry both mechanisms at once, and the
-                                                                    // old if/else-if hid the legacy one whenever a junction link existed.
-                                                                    const junctionTxs = item.linked_transactions || [];
-                                                                    const junctionIds = new Set(junctionTxs.map(t => t.id));
-                                                                    const legacyTx = (item.transaction_id && item.linked_transaction && !junctionIds.has(item.linked_transaction.id))
-                                                                        ? [{ ...item.linked_transaction, _legacy: true }] : [];
-                                                                    const allTxs = [...junctionTxs, ...legacyTx];
+                                                                    // allTxs (junction links + the legacy single link, merged) comes from describeRow.
                                                                     if (allTxs.length === 0) {
                                                                         return (
                                                                             <button
@@ -992,6 +1006,162 @@ const ObligationsPayments = ({ obligations, history, monthOffset, onEdit, onDele
                                             </tbody>
                                         </table>
                                         </div>
+                                        {/* Phone (below md): the same rows as stacked cards, same handlers.
+                                            The table's Transaction column is md+ only, so Pay / Link live here. */}
+                                        <div className="md:hidden space-y-2 p-2">
+                                            {group.items.map((item, idx) => {
+                                                const rowKey = `${item.id}-${idx}`;
+                                                const { isPaid, isPlanned, dueDateStr, amountMismatch, budget, over, allTxs } = describeRow(item);
+                                                const showOver = isPaid && Math.abs(over) > 0.01;
+                                                const payOpen = mobilePayMenuId === rowKey;
+                                                return (
+                                                    <div key={rowKey} className={`rounded-xl border border-slate-700/50 p-3 ${isPlanned ? 'bg-amber-900/5' : 'bg-slate-800/50'}`}>
+                                                        {/* Name + amount */}
+                                                        <div className="flex items-start justify-between gap-3">
+                                                            <div className="min-w-0 flex-1">
+                                                                <div className="font-medium text-white text-sm text-left truncate" dir="auto">{item.oblName}</div>
+                                                            </div>
+                                                            <span className={`inline-flex items-center gap-1 justify-end text-sm tabular-nums font-semibold whitespace-nowrap ${isPaid ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                                                {amountMismatch && <AlertTriangle size={14} className="text-amber-400 flex-shrink-0" aria-hidden="true" />}
+                                                                {budget > 0 ? formatCurrency(budget) : '—'}
+                                                            </span>
+                                                        </div>
+
+                                                        {/* Due date / note + over-under */}
+                                                        {(dueDateStr || item.note || showOver) && (
+                                                            <div className="mt-1 flex items-start justify-between gap-3 text-xs">
+                                                                <div className="min-w-0 flex-1 text-slate-500">
+                                                                    {dueDateStr && <div className="flex items-center gap-1"><Calendar size={12} className="flex-shrink-0" /> Due {dueDateStr}</div>}
+                                                                    {item.note && <div className="italic text-left truncate" dir="auto">{item.note}</div>}
+                                                                </div>
+                                                                {showOver && (
+                                                                    <span className={`font-bold tabular-nums whitespace-nowrap ${over > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                                                                        {over > 0 ? '▲' : '▼'} {formatCurrency(Math.abs(over))} {over > 0 ? 'over' : 'under'}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        )}
+
+                                                        {/* Status */}
+                                                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                                            {isPaid ? (
+                                                                <>
+                                                                    <span className="inline-flex items-center gap-1 bg-emerald-500/15 text-emerald-400 text-xs px-2 py-0.5 rounded-full border border-emerald-500/25 font-bold uppercase tracking-wider">
+                                                                        <CheckCircle size={12} /> Paid
+                                                                    </span>
+                                                                    {item.source === 'auto' ? (
+                                                                        <span className="inline-flex items-center gap-0.5 bg-cyan-500/15 text-cyan-400 text-xs px-2 py-0.5 rounded-full border border-cyan-500/25 font-bold uppercase tracking-wider">
+                                                                            ⚡Auto
+                                                                        </span>
+                                                                    ) : (
+                                                                        <span className="inline-flex items-center gap-0.5 bg-slate-500/10 text-slate-400 text-xs px-2 py-0.5 rounded-full border border-slate-500/20 font-bold uppercase tracking-wider">
+                                                                            ✋ Manual
+                                                                        </span>
+                                                                    )}
+                                                                </>
+                                                            ) : (
+                                                                <span className="inline-flex items-center gap-1 bg-amber-500/15 text-amber-400 text-xs px-2 py-0.5 rounded-full border border-amber-500/25 font-bold uppercase tracking-wider">
+                                                                    <Clock size={12} /> Budget
+                                                                </span>
+                                                            )}
+                                                        </div>
+
+                                                        {/* Linked transaction(s): tap to view, Unlink beside each */}
+                                                        {isPaid && allTxs.length > 0 && (
+                                                            <div className="mt-2 space-y-1.5">
+                                                                {allTxs.map(tx => (
+                                                                    <div key={tx.id} className="flex items-stretch bg-purple-500/15 text-purple-400 text-xs rounded-lg border border-purple-500/25 overflow-hidden">
+                                                                        <button
+                                                                            onClick={() => { setSelectedTransaction(tx); setShowTransactionDetail(true); }}
+                                                                            className="min-w-0 flex-1 min-h-[40px] px-2.5 py-1.5 flex items-center gap-2 text-left hover:text-purple-200 transition"
+                                                                            title="View transaction details"
+                                                                        >
+                                                                            <Eye size={14} className="flex-shrink-0" />
+                                                                            <span className="min-w-0 flex-1">
+                                                                                <span className="block font-medium text-left truncate" dir="auto">{tx.merchant || 'Unknown'}</span>
+                                                                                <span className="flex items-center gap-1 text-purple-300/60 tabular-nums whitespace-nowrap">
+                                                                                    {formatCurrency(tx.amount)}
+                                                                                    {tx.timestamp && <span className="text-cyan-300">· {new Date(tx.timestamp).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' })}</span>}
+                                                                                </span>
+                                                                            </span>
+                                                                        </button>
+                                                                        <button
+                                                                            onClick={() => tx._legacy ? handleUnlinkTransaction(item.id) : handleUnlinkSingleTransaction(item.id, tx.id)}
+                                                                            className="min-h-[40px] px-3 flex items-center gap-1.5 font-medium text-purple-300 hover:text-red-400 border-l border-purple-500/25 transition"
+                                                                        >
+                                                                            <Unlink size={14} /> Unlink
+                                                                        </button>
+                                                                    </div>
+                                                                ))}
+                                                                {amountMismatch && (
+                                                                    <p className="flex items-start gap-1 text-xs text-amber-400">
+                                                                        <AlertTriangle size={12} className="flex-shrink-0 mt-0.5" aria-hidden="true" />
+                                                                        <span>Linked transactions don't sum to this payment — check the links</span>
+                                                                    </p>
+                                                                )}
+                                                            </div>
+                                                        )}
+
+                                                        {/* Actions */}
+                                                        {isPlanned ? (
+                                                            <div className="mt-3">
+                                                                <button
+                                                                    onClick={() => setMobilePayMenuId(payOpen ? null : rowKey)}
+                                                                    aria-expanded={payOpen}
+                                                                    className="w-full min-h-[40px] bg-blue-600 hover:bg-blue-500 text-white text-xs px-3 rounded-lg font-bold uppercase tracking-wider transition flex items-center justify-center gap-1.5"
+                                                                >
+                                                                    <DollarSign size={14} /> Pay
+                                                                </button>
+                                                                {/* Pay options expand in flow under the button, so no
+                                                                    overflow container can clip them on a phone. */}
+                                                                {payOpen && (
+                                                                    <div className="mt-2 bg-slate-800 border border-slate-600 rounded-lg overflow-hidden">
+                                                                        <button
+                                                                            onClick={() => { setMobilePayMenuId(null); handlePayAndLink(item.obl, item.billing_month, item.amount); }}
+                                                                            className="w-full min-h-[40px] px-3 py-2 text-left text-xs text-white hover:bg-blue-600/30 transition flex items-center gap-2 border-b border-slate-700"
+                                                                        >
+                                                                            <DollarSign size={14} className="text-blue-400 flex-shrink-0" /> Pay & Link Transaction
+                                                                        </button>
+                                                                        <button
+                                                                            onClick={() => { setMobilePayMenuId(null); handleMarkPaid(item.obl, item.billing_month, item.amount); }}
+                                                                            className="w-full min-h-[40px] px-3 py-2 text-left text-xs text-white hover:bg-emerald-600/30 transition flex items-center gap-2"
+                                                                        >
+                                                                            <CheckCircle size={14} className="text-emerald-400 flex-shrink-0" /> Mark as Paid
+                                                                        </button>
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        ) : (
+                                                            <div className="mt-3 flex items-stretch gap-2">
+                                                                <button
+                                                                    onClick={() => openLinkModal(item)}
+                                                                    className="flex-1 min-h-[40px] px-2 bg-slate-700/50 hover:bg-purple-600/50 text-slate-300 hover:text-purple-300 text-xs rounded-lg border border-slate-600 hover:border-purple-500 font-bold uppercase tracking-wider transition flex items-center justify-center gap-1.5"
+                                                                >
+                                                                    <Link2 size={14} /> {allTxs.length === 0 ? 'Link' : '+ Link'}
+                                                                </button>
+                                                                {isPaid && (
+                                                                    <>
+                                                                        <button
+                                                                            onClick={() => onEdit(item)}
+                                                                            className="flex-1 min-h-[40px] px-2 bg-slate-700/50 hover:bg-slate-700 text-slate-300 hover:text-blue-400 text-xs rounded-lg border border-slate-600 font-bold uppercase tracking-wider transition flex items-center justify-center gap-1.5"
+                                                                        >
+                                                                            <Pencil size={14} /> Edit
+                                                                        </button>
+                                                                        <button
+                                                                            onClick={() => onDelete(item)}
+                                                                            className="flex-1 min-h-[40px] px-2 bg-slate-700/50 hover:bg-slate-700 text-red-400 text-xs rounded-lg border border-slate-600 font-bold uppercase tracking-wider transition flex items-center justify-center gap-1.5"
+                                                                        >
+                                                                            <Trash2 size={14} /> Delete
+                                                                        </button>
+                                                                    </>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </>
                                 )}
                             </CategorySectionWrapper>
                         );

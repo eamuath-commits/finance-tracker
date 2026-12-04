@@ -625,10 +625,25 @@ const SMSIngestTab = ({ accounts = [], creditCards = [], onTransactionCreated })
         ? allItems
         : allItems.filter(i => (i.result?.status || i.status) === statusFilter);
 
+    // Rows for the results list — computed once and shared by the desktop rows and the phone cards.
+    const queueRows = filteredItems.filter(i => processingQueue.includes(i));
+    const resultRows = filteredItems.filter(i => results.includes(i));
+    const rowProps = (item) => ({
+        item,
+        index: allItems.indexOf(item),
+        isExpanded: expandedRows.has(item.id),
+        onToggle: () => toggleExpand(item.id),
+        getStatusIcon,
+        getStatusBadge,
+        onAccountSelect: handleAccountSelect,
+        onIgnore: handleIgnore,
+        accounts,
+    });
+
     return (
         <div className="space-y-6 animate-fade-in">
             {/* Input Section */}
-            <div className="bg-slate-800 rounded-xl border border-slate-700 p-6 shadow-lg">
+            <div className="bg-slate-800 rounded-xl border border-slate-700 p-6 max-md:p-4 shadow-lg">
                 <h2 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
                     <Send size={20} className="text-blue-400" />
                     Direct SMS Ingest
@@ -647,7 +662,7 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
                     disabled={isProcessing}
                 />
 
-                <div className="flex justify-between items-center mt-4">
+                <div className="flex justify-between items-center mt-4 max-md:gap-2">
                     <span className="text-xs text-gray-500">
                         {totalMessages} message{totalMessages !== 1 ? 's' : ''} detected
                     </span>
@@ -655,7 +670,7 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
                         type="button"
                         onClick={processSMS}
                         disabled={isProcessing || smsInput.trim().length === 0}
-                        className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-600 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg flex items-center gap-2 text-sm font-medium transition shadow border border-emerald-500 disabled:border-slate-500"
+                        className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-600 disabled:cursor-not-allowed text-white px-4 py-2 max-md:min-h-[40px] rounded-lg flex items-center gap-2 text-sm font-medium transition shadow border border-emerald-500 disabled:border-slate-500"
                     >
                         {isProcessing ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                         {isProcessing ? "Processing..." : "Process SMS"}
@@ -666,12 +681,12 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
             {/* Live Processing Panel */}
             {isProcessing && processingQueue.length > 0 && (
                 <div className="bg-slate-800 rounded-xl border border-blue-500/50 p-4 shadow-lg">
-                    <div className="flex justify-between items-center mb-3">
+                    <div className="flex justify-between items-center mb-3 max-md:flex-wrap max-md:gap-2">
                         <h3 className="text-white font-bold flex items-center gap-2">
                             <Loader2 size={18} className="text-blue-400 animate-spin" />
                             Processing ({currentIndex + 1} of {processingQueue.length})
                         </h3>
-                        <div className="flex gap-1">
+                        <div className="flex gap-1 max-md:flex-wrap">
                             {processingQueue.map((item, idx) => (
                                 <div
                                     key={idx}
@@ -687,7 +702,7 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
                         </div>
                     </div>
                     {agentStatus && (
-                        <div className="text-sm text-blue-300 bg-blue-900/30 rounded-lg px-3 py-2 font-mono">
+                        <div className="text-sm text-blue-300 bg-blue-900/30 rounded-lg px-3 py-2 font-mono max-md:break-words">
                             {agentStatus}
                         </div>
                     )}
@@ -697,7 +712,7 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
             {/* Results Table */}
             {allItems.length > 0 && (
                 <div className="bg-slate-800 rounded-xl border border-slate-700 shadow-lg overflow-hidden">
-                    <div className="p-4 border-b border-slate-700 flex justify-between items-center">
+                    <div className="p-4 border-b border-slate-700 flex justify-between items-center max-md:flex-wrap max-md:gap-2">
                         <h3 className="text-lg font-bold text-white flex items-center gap-2">
                             <Upload size={20} className="text-emerald-400" />
                             Processing Results ({allItems.length})
@@ -707,7 +722,7 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
                                 <button
                                     type="button"
                                     onClick={retryBlocked}
-                                    className="bg-orange-600 hover:bg-orange-700 text-white text-sm px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition"
+                                    className="bg-orange-600 hover:bg-orange-700 text-white text-sm px-3 py-1.5 max-md:min-h-[40px] rounded-lg flex items-center gap-1.5 transition"
                                 >
                                     <RefreshCw size={14} /> Retry Failed
                                 </button>
@@ -715,7 +730,7 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
                             <button
                                 type="button"
                                 onClick={clearResults}
-                                className="text-gray-400 hover:text-white text-sm flex items-center gap-1"
+                                className="text-gray-400 hover:text-white text-sm flex items-center gap-1 max-md:min-h-[40px] max-md:px-2"
                             >
                                 <RefreshCw size={14} /> Clear
                             </button>
@@ -735,13 +750,13 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
                             <button
                                 key={f.key}
                                 onClick={() => setStatusFilter(f.key)}
-                                className={`px-3 py-1 rounded-lg text-xs font-medium border transition ${statusFilter === f.key
+                                className={`px-3 py-1 max-md:min-h-[40px] rounded-lg text-xs font-medium border transition ${statusFilter === f.key
                                     ? `bg-${f.color}-500/30 text-${f.color}-300 border-${f.color}-500/50`
                                     : 'bg-slate-700/50 text-gray-400 border-slate-600 hover:text-white'
                                     }`}
                             >
                                 {f.label}
-                                <span className={`ml-1.5 px-1.5 py-0.5 rounded text-[10px] ${statusFilter === f.key ? `bg-${f.color}-500/30` : 'bg-slate-600/50'
+                                <span className={`ml-1.5 px-1.5 py-0.5 rounded text-[10px] max-md:text-xs ${statusFilter === f.key ? `bg-${f.color}-500/30` : 'bg-slate-600/50'
                                     }`}>
                                     {statusCounts[f.key]}
                                 </span>
@@ -749,35 +764,23 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
                         ))}
                     </div>
 
-                    {/* SMS Rows with Expandable Details */}
-                    <div className="divide-y divide-slate-700">
-                        {filteredItems.filter(i => processingQueue.includes(i)).map((item, idx) => (
-                            <SMSRow
-                                key={`q-${item.id}`}
-                                item={item}
-                                index={allItems.indexOf(item)}
-                                isExpanded={expandedRows.has(item.id)}
-                                onToggle={() => toggleExpand(item.id)}
-                                getStatusIcon={getStatusIcon}
-                                getStatusBadge={getStatusBadge}
-                                onAccountSelect={handleAccountSelect}
-                                onIgnore={handleIgnore}
-                                accounts={accounts}
-                            />
+                    {/* SMS Rows with Expandable Details — desktop / tablet (md and up) */}
+                    <div className="hidden md:block divide-y divide-slate-700">
+                        {queueRows.map((item) => (
+                            <SMSRow key={`q-${item.id}`} {...rowProps(item)} />
                         ))}
-                        {filteredItems.filter(i => results.includes(i)).map((item, idx) => (
-                            <SMSRow
-                                key={`r-${item.id}`}
-                                item={item}
-                                index={allItems.indexOf(item)}
-                                isExpanded={expandedRows.has(item.id)}
-                                onToggle={() => toggleExpand(item.id)}
-                                getStatusIcon={getStatusIcon}
-                                getStatusBadge={getStatusBadge}
-                                onAccountSelect={handleAccountSelect}
-                                onIgnore={handleIgnore}
-                                accounts={accounts}
-                            />
+                        {resultRows.map((item) => (
+                            <SMSRow key={`r-${item.id}`} {...rowProps(item)} />
+                        ))}
+                    </div>
+
+                    {/* Phone (below md): the same rows as stacked cards */}
+                    <div className="md:hidden space-y-2 px-3 pb-3">
+                        {queueRows.map((item) => (
+                            <SMSRow key={`q-${item.id}`} {...rowProps(item)} card />
+                        ))}
+                        {resultRows.map((item) => (
+                            <SMSRow key={`r-${item.id}`} {...rowProps(item)} card />
                         ))}
                     </div>
                 </div>
@@ -786,13 +789,193 @@ AlRajhiBank —— Credit Transfer Internal | Amount:SAR 5000 | To:7772"
     );
 };
 
-// Individual SMS Row Component with expandable details
-const SMSRow = ({ item, index, isExpanded, onToggle, getStatusIcon, getStatusBadge, onAccountSelect, onIgnore, accounts }) => {
+// Individual SMS Row Component with expandable details.
+// `card` renders the phone (below md) stacked-card layout; without it the desktop row is rendered.
+const SMSRow = ({ item, index, isExpanded, onToggle, getStatusIcon, getStatusBadge, onAccountSelect, onIgnore, accounts, card = false }) => {
     const r = item.result || {};
     const tx = r.transaction;
     const status = r.status || item.status;
     const steps = r.steps || item.steps || [];
     const parsed = r.parsed;
+
+    // Derived once per row and shared by both layouts.
+    const title = tx?.merchant || parsed?.description || parsed?.merchant || "Processing...";
+    const smsPreview = item.sms.length > 80 ? item.sms.substring(0, 80) + "..." : item.sms;
+    const statusLabel = status?.toUpperCase().replace("_", " ");
+    const amountColor = tx?.type === 'credit' ? 'text-emerald-400' : 'text-red-400';
+    const needsAccount = status === "pending_action" && r.accounts;
+    const amountNode = (txClass, parsedClass) => (
+        tx ? (
+            <span className={`${txClass} ${amountColor}`}>
+                {formatCurrency(tx.amount)}
+            </span>
+        ) : parsed?.amount ? (
+            <span className={parsedClass}>{parsed.amount}</span>
+        ) : "-"
+    );
+    // SMS / merchant text is often Arabic: let the phone card pick its own direction.
+    const textDir = card ? "auto" : undefined;
+
+    // Expanded details — identical content for both layouts.
+    const details = isExpanded && (
+        <div className="bg-slate-900/50 border-t border-slate-700 px-6 py-4 max-md:px-3 max-md:py-3 space-y-4">
+            {/* Original SMS */}
+            <div>
+                <h4 className="text-xs font-bold text-gray-400 uppercase mb-2 flex items-center gap-2">
+                    <Eye size={12} /> Original SMS
+                </h4>
+                <pre dir={textDir} className="text-xs text-gray-300 bg-black/30 p-3 rounded-lg font-mono whitespace-pre-wrap max-md:break-words max-h-32 overflow-y-auto border border-slate-700">
+                    {item.sms}
+                </pre>
+            </div>
+
+            {/* Parsed Data */}
+            {parsed && (
+                <div>
+                    <h4 className="text-xs font-bold text-gray-400 uppercase mb-2">🤖 Gemini Parsed Data</h4>
+                    <div className="bg-slate-800/50 p-3 rounded-lg border border-slate-700 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+                        <div>
+                            <span className="text-gray-500">Type:</span>
+                            <span className={`ml-2 font-bold ${parsed.type === 'credit' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                {parsed.type?.toUpperCase() || 'N/A'}
+                            </span>
+                        </div>
+                        <div>
+                            <span className="text-gray-500">Amount:</span>
+                            <span className="ml-2 text-white font-mono">{parsed.amount || 'N/A'}</span>
+                        </div>
+                        <div className="max-md:min-w-0 max-md:break-words">
+                            <span className="text-gray-500">Merchant:</span>
+                            <span dir={textDir} className="ml-2 text-white">{parsed.description || parsed.merchant || 'N/A'}</span>
+                        </div>
+                        <div className="max-md:min-w-0 max-md:break-words">
+                            <span className="text-gray-500">Category:</span>
+                            <span className="ml-2 text-blue-400">{parsed.category || 'N/A'}</span>
+                        </div>
+                        {parsed.card_last_4 && (
+                            <div>
+                                <span className="text-gray-500">Card:</span>
+                                <span className="ml-2 text-white font-mono">•••• {parsed.card_last_4}</span>
+                            </div>
+                        )}
+                        {parsed.currency && (
+                            <div>
+                                <span className="text-gray-500">Currency:</span>
+                                <span className="ml-2 text-white">{parsed.currency}</span>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* Processing Steps Timeline */}
+            {steps.length > 0 && (
+                <div>
+                    <h4 className="text-xs font-bold text-gray-400 uppercase mb-2">📋 Processing Timeline</h4>
+                    <div className="space-y-1">
+                        {steps.map((step, i) => (
+                            <div key={i} className="flex items-start gap-2 text-xs">
+                                <span className="text-gray-600 font-mono w-20 flex-shrink-0">{step.time}</span>
+                                <span className={`font-bold w-16 flex-shrink-0 ${step.action === 'Complete' ? 'text-emerald-400' :
+                                    step.action === 'Failed' || step.action === 'Blocked' ? 'text-red-400' :
+                                        step.action === 'Pending' ? 'text-amber-400' :
+                                            'text-blue-400'
+                                    }`}>{step.action}</span>
+                                <span dir={textDir} className="text-gray-400 max-md:min-w-0 max-md:flex-1 max-md:break-words">{step.detail}</span>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {/* Transaction Result */}
+            {tx && (
+                <div>
+                    <h4 className="text-xs font-bold text-gray-400 uppercase mb-2">✅ Created Transaction</h4>
+                    <div className="bg-emerald-900/20 p-3 rounded-lg border border-emerald-800/30 text-xs">
+                        <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                            <div><span className="text-gray-500">ID:</span> <span className="text-white font-mono">{tx.id?.substring(0, 8)}...</span></div>
+                            <div className="max-md:min-w-0 max-md:break-words"><span className="text-gray-500">Merchant:</span> <span dir={textDir} className="text-white">{tx.merchant}</span></div>
+                            <div><span className="text-gray-500">Amount:</span> <span className={`font-bold ${tx.type === 'credit' ? 'text-emerald-400' : 'text-red-400'}`}>{formatCurrency(tx.amount)}</span></div>
+                            <div className="max-md:min-w-0 max-md:break-words"><span className="text-gray-500">Account:</span> <span dir={textDir} className="text-white">{tx.account_name || 'N/A'}</span></div>
+                            <div className="max-md:min-w-0 max-md:break-words"><span className="text-gray-500">Category:</span> <span className="text-blue-400">{tx.category || 'N/A'}</span></div>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+
+    // Phone card (below md)
+    if (card) {
+        return (
+            <div className={`rounded-xl border border-slate-700 overflow-hidden transition ${item.status === 'parsing' ? 'bg-blue-900/20' : ''}`}>
+                <div className="p-3 cursor-pointer" onClick={onToggle}>
+                    {/* Line 1: merchant + amount */}
+                    <div className="flex items-start gap-2">
+                        <div className="min-w-0 flex-1">
+                            <div className="text-sm font-medium text-white truncate" dir="auto">{title}</div>
+                        </div>
+                        <div className="text-sm tabular-nums font-semibold whitespace-nowrap text-right">
+                            {amountNode("tabular-nums", "tabular-nums text-gray-400")}
+                        </div>
+                    </div>
+                    {/* Line 2: SMS preview */}
+                    <div className="mt-0.5 text-xs text-gray-500 font-mono line-clamp-2 break-words" dir="auto">
+                        {smsPreview}
+                    </div>
+                    {/* Badges */}
+                    <div className="mt-2 flex items-center gap-2 flex-wrap">
+                        <span className="text-xs text-gray-500 tabular-nums">#{index + 1}</span>
+                        {getStatusIcon(status)}
+                        <span className={getStatusBadge(status)}>
+                            {statusLabel}
+                        </span>
+                        {!needsAccount && (tx?.account_name ? (
+                            <span className="text-xs text-gray-400 min-w-0 truncate" dir="auto">{tx.account_name}</span>
+                        ) : r.reason ? (
+                            <span className="text-xs text-gray-500 min-w-0 break-words" dir="auto">{r.reason}</span>
+                        ) : null)}
+                    </div>
+                    {/* Actions */}
+                    <div className="mt-2 flex items-center gap-2 flex-wrap">
+                        {needsAccount && (
+                            <>
+                                {r.accounts.slice(0, 2).map(acc => (
+                                    <button
+                                        type="button"
+                                        key={acc.id}
+                                        onClick={(e) => { e.stopPropagation(); onAccountSelect(r.transaction_id || item.id, acc.id, false); }}
+                                        className="min-h-[40px] max-w-[11rem] px-3 bg-slate-700 hover:bg-slate-600 text-white text-xs rounded-lg border border-slate-600 transition"
+                                        title={acc.name}
+                                    >
+                                        <span className="block truncate" dir="auto">{acc.name}</span>
+                                    </button>
+                                ))}
+                                <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); onIgnore(item.id, r.transaction_id); }}
+                                    className="min-h-[40px] px-3 bg-gray-600 hover:bg-gray-500 text-gray-200 text-xs rounded-lg border border-gray-500 transition"
+                                    title="Skip this SMS"
+                                >
+                                    Skip
+                                </button>
+                            </>
+                        )}
+                        <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            className="ml-auto min-h-[40px] px-2 -mr-2 text-xs font-medium text-gray-400 hover:text-white flex items-center gap-1 transition"
+                        >
+                            {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                            Details
+                        </button>
+                    </div>
+                </div>
+                {details}
+            </div>
+        );
+    }
 
     return (
         <div className={`transition ${item.status === 'parsing' ? 'bg-blue-900/20' : 'hover:bg-slate-700/30'}`}>
@@ -805,28 +988,22 @@ const SMSRow = ({ item, index, isExpanded, onToggle, getStatusIcon, getStatusBad
                 <div className="flex items-center gap-2 min-w-[120px]">
                     {getStatusIcon(status)}
                     <span className={getStatusBadge(status)}>
-                        {status?.toUpperCase().replace("_", " ")}
+                        {statusLabel}
                     </span>
                 </div>
                 <div className="flex-1 min-w-0">
                     <div className="text-white font-medium truncate">
-                        {tx?.merchant || parsed?.description || parsed?.merchant || "Processing..."}
+                        {title}
                     </div>
                     <div className="text-xs text-gray-500 font-mono truncate">
-                        {item.sms.length > 80 ? item.sms.substring(0, 80) + "..." : item.sms}
+                        {smsPreview}
                     </div>
                 </div>
                 <div className="text-right min-w-[100px]">
-                    {tx ? (
-                        <span className={`font-bold ${tx.type === 'credit' ? 'text-emerald-400' : 'text-red-400'}`}>
-                            {formatCurrency(tx.amount)}
-                        </span>
-                    ) : parsed?.amount ? (
-                        <span className="text-gray-400 font-mono">{parsed.amount}</span>
-                    ) : "-"}
+                    {amountNode("font-bold", "text-gray-400 font-mono")}
                 </div>
                 <div className="min-w-[180px]">
-                    {status === "pending_action" && r.accounts ? (
+                    {needsAccount ? (
                         <div className="flex flex-wrap gap-1 items-center">
                             {r.accounts.slice(0, 2).map(acc => (
                                 <button
@@ -856,94 +1033,7 @@ const SMSRow = ({ item, index, isExpanded, onToggle, getStatusIcon, getStatusBad
             </div>
 
             {/* Expanded Details */}
-            {isExpanded && (
-                <div className="bg-slate-900/50 border-t border-slate-700 px-6 py-4 space-y-4">
-                    {/* Original SMS */}
-                    <div>
-                        <h4 className="text-xs font-bold text-gray-400 uppercase mb-2 flex items-center gap-2">
-                            <Eye size={12} /> Original SMS
-                        </h4>
-                        <pre className="text-xs text-gray-300 bg-black/30 p-3 rounded-lg font-mono whitespace-pre-wrap max-h-32 overflow-y-auto border border-slate-700">
-                            {item.sms}
-                        </pre>
-                    </div>
-
-                    {/* Parsed Data */}
-                    {parsed && (
-                        <div>
-                            <h4 className="text-xs font-bold text-gray-400 uppercase mb-2">🤖 Gemini Parsed Data</h4>
-                            <div className="bg-slate-800/50 p-3 rounded-lg border border-slate-700 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                                <div>
-                                    <span className="text-gray-500">Type:</span>
-                                    <span className={`ml-2 font-bold ${parsed.type === 'credit' ? 'text-emerald-400' : 'text-red-400'}`}>
-                                        {parsed.type?.toUpperCase() || 'N/A'}
-                                    </span>
-                                </div>
-                                <div>
-                                    <span className="text-gray-500">Amount:</span>
-                                    <span className="ml-2 text-white font-mono">{parsed.amount || 'N/A'}</span>
-                                </div>
-                                <div>
-                                    <span className="text-gray-500">Merchant:</span>
-                                    <span className="ml-2 text-white">{parsed.description || parsed.merchant || 'N/A'}</span>
-                                </div>
-                                <div>
-                                    <span className="text-gray-500">Category:</span>
-                                    <span className="ml-2 text-blue-400">{parsed.category || 'N/A'}</span>
-                                </div>
-                                {parsed.card_last_4 && (
-                                    <div>
-                                        <span className="text-gray-500">Card:</span>
-                                        <span className="ml-2 text-white font-mono">•••• {parsed.card_last_4}</span>
-                                    </div>
-                                )}
-                                {parsed.currency && (
-                                    <div>
-                                        <span className="text-gray-500">Currency:</span>
-                                        <span className="ml-2 text-white">{parsed.currency}</span>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Processing Steps Timeline */}
-                    {steps.length > 0 && (
-                        <div>
-                            <h4 className="text-xs font-bold text-gray-400 uppercase mb-2">📋 Processing Timeline</h4>
-                            <div className="space-y-1">
-                                {steps.map((step, i) => (
-                                    <div key={i} className="flex items-start gap-2 text-xs">
-                                        <span className="text-gray-600 font-mono w-20 flex-shrink-0">{step.time}</span>
-                                        <span className={`font-bold w-16 flex-shrink-0 ${step.action === 'Complete' ? 'text-emerald-400' :
-                                            step.action === 'Failed' || step.action === 'Blocked' ? 'text-red-400' :
-                                                step.action === 'Pending' ? 'text-amber-400' :
-                                                    'text-blue-400'
-                                            }`}>{step.action}</span>
-                                        <span className="text-gray-400">{step.detail}</span>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Transaction Result */}
-                    {tx && (
-                        <div>
-                            <h4 className="text-xs font-bold text-gray-400 uppercase mb-2">✅ Created Transaction</h4>
-                            <div className="bg-emerald-900/20 p-3 rounded-lg border border-emerald-800/30 text-xs">
-                                <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                                    <div><span className="text-gray-500">ID:</span> <span className="text-white font-mono">{tx.id?.substring(0, 8)}...</span></div>
-                                    <div><span className="text-gray-500">Merchant:</span> <span className="text-white">{tx.merchant}</span></div>
-                                    <div><span className="text-gray-500">Amount:</span> <span className={`font-bold ${tx.type === 'credit' ? 'text-emerald-400' : 'text-red-400'}`}>{formatCurrency(tx.amount)}</span></div>
-                                    <div><span className="text-gray-500">Account:</span> <span className="text-white">{tx.account_name || 'N/A'}</span></div>
-                                    <div><span className="text-gray-500">Category:</span> <span className="text-blue-400">{tx.category || 'N/A'}</span></div>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-                </div>
-            )}
+            {details}
         </div>
     );
 };

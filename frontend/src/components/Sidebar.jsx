@@ -1,13 +1,44 @@
-import React, { useState } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Wallet, CreditCard, Receipt, FileBarChart, Settings, TrendingDown, Layers, Tags, ClipboardCheck, Store, FileSearch, LogOut, Users, User, ChevronDown, Key, FileUp } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { LayoutDashboard, Wallet, CreditCard, Receipt, FileBarChart, Settings, TrendingDown, Layers, Tags, ClipboardCheck, Store, FileSearch, LogOut, Users, User, ChevronDown, Key, FileUp, X } from 'lucide-react';
 import { authUtils } from '../utils/api';
 import ThemeToggle from './ThemeToggle';
 
-const Sidebar = () => {
+// Below Tailwind's md breakpoint the sidebar is an off-canvas drawer.
+const isMobileViewport = () => window.innerWidth < 768;
+
+const Sidebar = ({ isOpen = false, onToggle }) => {
     const [profileOpen, setProfileOpen] = useState(false);
     const navigate = useNavigate();
+    const location = useLocation();
     const user = authUtils.getUser();
+
+    const closeDrawer = () => onToggle?.(false);
+
+    // Close the drawer whenever the route changes.
+    useEffect(() => {
+        closeDrawer();
+    }, [location.pathname]);
+
+    // While the drawer is open on a phone: Escape closes it and the page behind does not scroll.
+    useEffect(() => {
+        if (!isOpen) {
+            setProfileOpen(false);
+            return;
+        }
+        if (!isMobileViewport()) return;
+
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape') closeDrawer();
+        };
+        const previousOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.body.style.overflow = previousOverflow;
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isOpen]);
 
     const navItems = [
         { path: '/', label: 'Overview', icon: LayoutDashboard },
@@ -32,11 +63,30 @@ const Sidebar = () => {
     };
 
     return (
-        <aside className="fixed left-0 top-0 h-screen w-64 bg-slate-900 border-r border-slate-800 flex flex-col">
-            <div className="p-6 border-b border-slate-800">
+        <>
+        {/* Backdrop behind the drawer (phones only) */}
+        {isOpen && (
+            <div
+                className="fixed inset-0 z-40 bg-black/60 md:hidden sidebar-backdrop animate-fade-in"
+                onClick={closeDrawer}
+                aria-hidden="true"
+            />
+        )}
+
+        <aside
+            className={`fixed left-0 top-0 z-50 h-screen h-dvh w-64 max-w-[85vw] md:max-w-none bg-slate-900 border-r border-slate-800 flex flex-col transition-transform duration-300 ease-in-out md:translate-x-0 ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}
+        >
+            <div className="p-6 pt-[calc(1.5rem+env(safe-area-inset-top))] border-b border-slate-800 flex items-center justify-between">
                 <h1 className="text-xl font-bold text-white flex items-center gap-2">
                     <span className="text-blue-500">Finance</span>Tracker
                 </h1>
+                <button
+                    onClick={closeDrawer}
+                    className="md:hidden p-2 -mr-2 rounded-lg text-gray-400 hover:text-white hover:bg-slate-800 transition-colors"
+                    aria-label="Close menu"
+                >
+                    <X size={22} />
+                </button>
             </div>
 
             <nav className="flex-1 p-4 space-y-2 overflow-y-auto">
@@ -44,6 +94,7 @@ const Sidebar = () => {
                     <NavLink
                         key={item.path}
                         to={item.path}
+                        onClick={closeDrawer}
                         className={({ isActive }) =>
                             `flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${isActive
                                 ? 'bg-blue-600/10 text-blue-400 border border-blue-600/20'
@@ -57,11 +108,12 @@ const Sidebar = () => {
                 ))}
             </nav>
 
-            <div className="p-4 border-t border-slate-800 space-y-2">
+            <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-slate-800 space-y-2">
                 <ThemeToggle />
                 {user?.username === 'admin' && (
                     <NavLink
                         to="/users"
+                        onClick={closeDrawer}
                         className={({ isActive }) =>
                             `flex items-center gap-3 px-4 py-3 w-full rounded-lg transition-colors ${isActive
                                 ? 'bg-blue-600/10 text-blue-400 border border-blue-600/20'
@@ -75,6 +127,7 @@ const Sidebar = () => {
                 )}
                 <NavLink
                     to="/settings"
+                    onClick={closeDrawer}
                     className={({ isActive }) =>
                         `flex items-center gap-3 px-4 py-3 w-full rounded-lg transition-colors ${isActive
                             ? 'bg-blue-600/10 text-blue-400 border border-blue-600/20'
@@ -134,6 +187,7 @@ const Sidebar = () => {
                 </div>
             </div>
         </aside>
+        </>
     );
 };
 

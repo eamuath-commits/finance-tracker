@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import api, { API_URL } from '../utils/api';
 import { useSearchParams } from 'react-router-dom';
 import { format } from "date-fns";
-import { Search, Edit3, Trash2, Plus, User, Calendar, Filter, X, MessageSquare, Upload, ChevronLeft, ChevronRight, Sparkles } from "lucide-react";
+import { Search, Edit3, Trash2, Plus, User, Calendar, Filter, X, MessageSquare, Upload, ChevronLeft, ChevronRight, ChevronDown, Sparkles } from "lucide-react";
 import { Modal, formatCurrency, inputClass, selectClass } from "../components/UI";
 import SMSIngestTab from "../components/SMSIngestTab";
 import SMSEnrichTab from "../components/SMSEnrichTab";
@@ -31,6 +31,27 @@ const TX_TYPE_META = {
     REFUND:            { label: 'Refund',          cls: 'bg-green-900/30 text-green-300 border-green-800' },
     OTHER:             { label: 'Other',           cls: 'bg-slate-800/60 text-slate-400 border-slate-700' },
 };
+
+// Category pill colours (shared by the desktop table cell and the phone card).
+const categoryPillClass = (isCreditTx) => isCreditTx
+    ? 'bg-emerald-900/30 text-emerald-400 border-emerald-800'
+    : 'bg-slate-700 text-blue-300 border-slate-600';
+
+// Phone cards: badge for the kind of counterparty a row shows.
+const COUNTERPARTY_BADGE = {
+    beneficiary: { label: 'Beneficiary', cls: 'bg-blue-600/30 text-blue-300' },
+    biller:      { label: 'Biller',      cls: 'bg-amber-600/30 text-amber-300' },
+    merchant:    { label: 'Merchant',    cls: 'bg-emerald-600/30 text-emerald-300' },
+    transfer:    { label: 'Transfer',    cls: 'bg-blue-600/30 text-blue-300' },
+};
+
+// Phone sort control — the same keys the desktop column headers sort by.
+const TX_SORT_OPTIONS = [
+    { key: 'date', label: 'Date' },
+    { key: 'category', label: 'Category' },
+    { key: 'amount', label: 'Amount' },
+    { key: 'balance', label: 'Balance' },
+];
 
 // Categories list
 const Categories = [
@@ -731,6 +752,120 @@ function Transactions() {
         URL.revokeObjectURL(url);
     };
 
+    // ── Presentation helpers shared by the desktop table and the phone cards ──
+
+    // Phone only: the filter grid is collapsed behind a "Filters" button.
+    const [filtersOpen, setFiltersOpen] = useState(false);
+    // How many of the collapsed controls are set. Search and the month bar stay
+    // visible on phones, so they are not counted (a month's dates show there).
+    const collapsedFilterCount = [
+        accountFilter, typeFilter, bankTypeFilter, categoryFilter, countLimit,
+        monthOffset === null && (dateRange.start || dateRange.end),
+    ].filter(Boolean).length;
+
+    // Per-row derived values (hoisted unchanged from the table row).
+    const getTxRowContext = (tx) => {
+        // Check account first, then credit card
+        const acc = accounts.find(a => a.id === tx.account_id);
+        const cc = !acc ? creditCards.find(c => c.id === tx.credit_card_id) : null;
+        const txIsCredit = isCredit(tx);
+        const isTransfer = tx.category === 'Transfer';
+        const isCreditCardTx = !!cc;
+
+        // Check for balance discrepancy or resolved discrepancy from SMS
+        let balanceDiscrepancy = null;
+        let discrepancyResolved = null;
+        if (tx.parsed_data) {
+            try {
+                const parsed = typeof tx.parsed_data === 'string' ? JSON.parse(tx.parsed_data) : tx.parsed_data;
+                if (parsed.balance_discrepancy) {
+                    balanceDiscrepancy = parsed.balance_discrepancy;
+                }
+                if (parsed.discrepancy_resolved) {
+                    discrepancyResolved = parsed.discrepancy_resolved;
+                }
+            } catch (e) { }
+        }
+
+        return { acc, cc, txIsCredit, isTransfer, isCreditCardTx, balanceDiscrepancy, discrepancyResolved };
+    };
+
+    // Which counterparty a row shows, in the table's order of precedence.
+    const getTxCounterparty = (tx) => {
+        if (tx.beneficiary_info) return { kind: 'beneficiary', name: tx.beneficiary_info.name };
+        if (tx.biller_info) return { kind: 'biller', name: tx.biller_info.name };
+        if (tx.merchant_info) return { kind: 'merchant', name: tx.merchant_info.name };
+        if (tx.transfer_group_id && accountNameById[tx.transfer_counterpart_account_id]) {
+            /* Both legs of an internal transfer are kept as separate rows —
+               each is real on its own account — but they are one movement,
+               so show it with a direction instead of a bare name. */
+            return {
+                kind: 'transfer',
+                name: tx.type === 'debit'
+                    ? `${accountNameById[tx.account_id] || 'This account'} → ${accountNameById[tx.transfer_counterpart_account_id]}`
+                    : `${accountNameById[tx.transfer_counterpart_account_id]} → ${accountNameById[tx.account_id] || 'This account'}`,
+            };
+        }
+        return { kind: 'plain', name: tx.merchant || 'Unknown' };
+    };
+
+    const toggleTxSelected = (id) => {
+        const next = new Set(selectedTxIds);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        setSelectedTxIds(next);
+    };
+
+    const allTxSelected = selectedTxIds.size === filteredTransactions.length && filteredTransactions.length > 0;
+    const toggleSelectAllTx = (checked) => {
+        if (checked) {
+            setSelectedTxIds(new Set(filteredTransactions.map(tx => tx.id)));
+        } else {
+            setSelectedTxIds(new Set());
+        }
+    };
+
+    const handleSortColumn = (key) => {
+        if (sortColumn === key) {
+            setSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
+        } else {
+            setSortColumn(key);
+            setSortDir(key === 'date' ? 'desc' : 'asc');
+        }
+    };
+
+    // Source/assign select on a pending_action row.
+    const assignPendingAccount = async (tx, acc, accountId) => {
+        if (!accountId) return;
+        try {
+            if (acc) {
+                // Has destination already — use complete-transfer
+                await api.post(`${API_URL}/transactions/${tx.id}/complete-transfer?source_account_id=${accountId}`);
+            } else {
+                // No account at all — assign via the sms assign endpoint
+                await api.post(`${API_URL}/api/sms/assign-account?transaction_id=${tx.id}&account_id=${accountId}`);
+            }
+            fetchData();
+        } catch (err) {
+            console.error('Failed to assign account:', err);
+        }
+    };
+
+    const renderPendingAccountOptions = (tx) => (
+        <>
+            <option value="">Select account...</option>
+            <option value="external" className="text-gray-400">— Unknown / External —</option>
+            {accounts.filter(a => a.id !== tx.account_id).map(a => (
+                <option key={a.id} value={a.id}>{a.name} {a.last_4_digits ? `•${a.last_4_digits}` : ''}</option>
+            ))}
+        </>
+    );
+
+    const openResolveModal = (tx, discrepancy) => {
+        setResolveModal({ open: true, tx, discrepancy });
+        setResolveReason('');
+    };
+
     return (
         <div className="space-y-6">
             {/* Header */}
@@ -786,7 +921,7 @@ function Transactions() {
                             {isSelectionMode && selectedTxIds.size > 0 && (
                                 <button
                                     onClick={handleBulkDelete}
-                                    className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-red-500"
+                                    className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-red-500 max-md:min-h-[40px]"
                                 >
                                     <Trash2 size={16} /> Delete Selected ({selectedTxIds.size})
                                 </button>
@@ -796,15 +931,15 @@ function Transactions() {
                                     setIsSelectionMode(!isSelectionMode);
                                     if (isSelectionMode) setSelectedTxIds(new Set());
                                 }}
-                                className={`px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border ${isSelectionMode ? 'bg-yellow-600 hover:bg-yellow-700 border-yellow-500 text-white' : 'bg-slate-700 hover:bg-slate-600 border-slate-600 text-gray-300'}`}
+                                className={`px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border max-md:min-h-[40px] ${isSelectionMode ? 'bg-yellow-600 hover:bg-yellow-700 border-yellow-500 text-white' : 'bg-slate-700 hover:bg-slate-600 border-slate-600 text-gray-300'}`}
                             >
                                 {isSelectionMode ? 'Cancel' : 'Select'}
                             </button>
                             <button onClick={() => setShowCatSuggest(true)} title="Suggest categories for uncategorized transactions"
-                                className="bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-slate-600">
+                                className="bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-slate-600 max-md:min-h-[40px]">
                                 <Sparkles size={16} /> Suggest categories
                             </button>
-                            <button onClick={() => openTxModal(null)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-blue-500">
+                            <button onClick={() => openTxModal(null)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-blue-500 max-md:min-h-[40px]">
                                 <Plus size={16} /> Add Transaction
                             </button>
                         </div>
@@ -814,7 +949,7 @@ function Transactions() {
 
                     {/* Month Navigation */}
                     <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700 mb-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 max-md:flex-wrap max-md:w-full">
                             {/* Jump straight to a month, rather than stepping with the arrows
                                 or entering two dates. Only months that actually have
                                 transactions are listed, so every choice shows something. */}
@@ -825,8 +960,9 @@ function Transactions() {
                                     if (v === '') { setMonthOffset(null); setDateRange({ start: '', end: '' }); }
                                     else setMonthOffset(Number(v));
                                 }}
-                                className="bg-slate-800 border border-slate-600 rounded-lg text-xs text-gray-200 px-2.5 py-2 outline-none focus:border-blue-500 transition"
+                                className="bg-slate-800 border border-slate-600 rounded-lg text-xs text-gray-200 px-2.5 py-2 outline-none focus:border-blue-500 transition max-md:flex-1 max-md:min-w-0 max-md:min-h-[40px]"
                                 title="Filter to a single month"
+                                aria-label="Jump to month"
                             >
                                 <option value="">All Time</option>
                                 {availableMonths.map(m => (
@@ -835,24 +971,31 @@ function Transactions() {
                                     </option>
                                 ))}
                             </select>
-                            <button
-                                onClick={() => setMonthOffset(prev => (prev ?? 0) - 1)}
-                                className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 hover:text-white transition"
-                            >
-                                <ChevronLeft size={16} />
-                            </button>
-                            <span className="text-white font-semibold text-sm min-w-[140px] text-center">
-                                {monthPeriod ? monthPeriod.label : 'All Time'}
-                            </span>
-                            <button
-                                onClick={() => setMonthOffset(prev => (prev ?? 0) + 1)}
-                                className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 hover:text-white transition"
-                            >
-                                <ChevronRight size={16} />
-                            </button>
+                            {/* Phone: the stepper drops to its own full-width row under the
+                                month select; from md up this wrapper is display:contents, so
+                                the three controls sit in the row exactly as before. */}
+                            <div className="order-last flex w-full items-center gap-2 md:contents">
+                                <button
+                                    onClick={() => setMonthOffset(prev => (prev ?? 0) - 1)}
+                                    aria-label="Previous month"
+                                    className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 hover:text-white transition max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[40px] max-md:min-w-[40px]"
+                                >
+                                    <ChevronLeft size={16} />
+                                </button>
+                                <span className="text-white font-semibold text-sm min-w-[140px] text-center max-md:min-w-0 max-md:flex-1">
+                                    {monthPeriod ? monthPeriod.label : 'All Time'}
+                                </span>
+                                <button
+                                    onClick={() => setMonthOffset(prev => (prev ?? 0) + 1)}
+                                    aria-label="Next month"
+                                    className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 hover:text-white transition max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[40px] max-md:min-w-[40px]"
+                                >
+                                    <ChevronRight size={16} />
+                                </button>
+                            </div>
                             <button
                                 onClick={() => setMonthOffset(0)}
-                                className={`ml-2 px-3 py-1 rounded-lg text-xs font-medium transition ${monthOffset === 0 ? 'bg-blue-600 text-white' : 'bg-slate-700 text-slate-400 hover:text-white hover:bg-slate-600'
+                                className={`ml-2 px-3 py-1 rounded-lg text-xs font-medium transition max-md:ml-0 max-md:min-h-[40px] ${monthOffset === 0 ? 'bg-blue-600 text-white' : 'bg-slate-700 text-slate-400 hover:text-white hover:bg-slate-600'
                                     }`}
                             >
                                 Today
@@ -860,7 +1003,7 @@ function Transactions() {
                             {monthOffset !== null && (
                                 <button
                                     onClick={() => { setMonthOffset(null); setDateRange({ start: '', end: '' }); }}
-                                    className="ml-1 px-3 py-1 rounded-lg text-xs font-medium bg-slate-700 text-slate-400 hover:text-white hover:bg-slate-600 transition"
+                                    className="ml-1 px-3 py-1 rounded-lg text-xs font-medium bg-slate-700 text-slate-400 hover:text-white hover:bg-slate-600 transition max-md:ml-0 max-md:min-h-[40px]"
                                 >
                                     All Time
                                 </button>
@@ -874,7 +1017,7 @@ function Transactions() {
                     </div>
 
                     {/* Filters Bar */}
-                    <div className="bg-slate-800 p-5 rounded-xl border border-slate-700 shadow-lg mb-6 space-y-4">
+                    <div className="bg-slate-800 p-3 md:p-5 rounded-xl border border-slate-700 shadow-lg mb-6 space-y-4">
                         {/* Search Row */}
                         <div className="relative">
                             <Search className="absolute left-3 top-3 text-gray-400" size={18} />
@@ -887,14 +1030,56 @@ function Transactions() {
                             />
                         </div>
 
+                        {/* Phone only: the filter grid is collapsed until asked for */}
+                        <button
+                            type="button"
+                            onClick={() => setFiltersOpen(open => !open)}
+                            aria-expanded={filtersOpen}
+                            aria-controls="tx-filters-panel"
+                            className="md:hidden w-full min-h-[40px] flex items-center justify-between gap-2 px-3 rounded-lg bg-slate-700 border border-slate-600 text-sm text-gray-200"
+                        >
+                            <span className="flex items-center gap-2">
+                                <Filter size={16} />
+                                Filters &amp; sort
+                                {collapsedFilterCount > 0 && (
+                                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs font-semibold tabular-nums">
+                                        {collapsedFilterCount} active
+                                    </span>
+                                )}
+                            </span>
+                            <ChevronDown size={16} className={`transition-transform ${filtersOpen ? 'rotate-180' : ''}`} />
+                        </button>
+
+                        {/* Phone only: sorting, which the desktop table does from its column headers */}
+                        {filtersOpen && (
+                            <div className="md:hidden">
+                                <div className="text-xs text-gray-400 mb-1.5">Sort by</div>
+                                <div className="flex flex-wrap gap-2">
+                                    {TX_SORT_OPTIONS.map(opt => (
+                                        <button
+                                            key={opt.key}
+                                            type="button"
+                                            onClick={() => handleSortColumn(opt.key)}
+                                            aria-pressed={sortColumn === opt.key}
+                                            className={`min-h-[40px] px-3 rounded-lg text-sm font-medium whitespace-nowrap border ${sortColumn === opt.key ? 'bg-blue-600 border-blue-500 text-white' : 'bg-slate-700 border-slate-600 text-gray-300'}`}
+                                        >
+                                            {opt.label}
+                                            {sortColumn === opt.key && <span className="ml-1">{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
                         {/* Filters Grid */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                        <div id="tx-filters-panel" className={`${filtersOpen ? 'grid' : 'hidden'} md:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3`}>
                             {/* Account */}
                             <div className="relative">
                                 <select
                                     className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 appearance-none"
                                     value={accountFilter}
                                     onChange={e => setAccountFilter(e.target.value)}
+                                    aria-label="Filter by account or card"
                                 >
                                     <option value="">All Accounts/Cards</option>
                                     <optgroup label="Bank Accounts">
@@ -913,6 +1098,7 @@ function Transactions() {
                                     className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 appearance-none"
                                     value={typeFilter}
                                     onChange={e => setTypeFilter(e.target.value)}
+                                    aria-label="Filter by debit or credit"
                                 >
                                     <option value="">All Types</option>
                                     <option value="Debit">Expense (Debit)</option>
@@ -928,6 +1114,7 @@ function Transactions() {
                                     className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 appearance-none"
                                     value={bankTypeFilter}
                                     onChange={e => setBankTypeFilter(e.target.value)}
+                                    aria-label="Filter by bank transaction type"
                                 >
                                     <option value="">All Bank Types</option>
                                     {TX_TYPES.map(t => <option key={t} value={t}>{TX_TYPE_META[t].label}</option>)}
@@ -941,6 +1128,7 @@ function Transactions() {
                                     className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 appearance-none"
                                     value={categoryFilter}
                                     onChange={e => setCategoryFilter(e.target.value)}
+                                    aria-label="Filter by category"
                                 >
                                     <option value="">All Categories</option>
                                     {Categories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
@@ -954,6 +1142,7 @@ function Transactions() {
                                     className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 appearance-none"
                                     value={countLimit}
                                     onChange={e => setCountLimit(e.target.value)}
+                                    aria-label="Limit number of rows"
                                 >
                                     <option value="">Show All</option>
                                     <option value="10">Last 10</option>
@@ -964,26 +1153,34 @@ function Transactions() {
                                 <div className="absolute right-3 top-3.5 text-gray-400 pointer-events-none">▼</div>
                             </div>
 
-                            {/* Start Date */}
-                            <input
-                                type="date"
-                                className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500"
-                                value={dateRange.start}
-                                onChange={e => { setMonthOffset(null); setDateRange({ ...dateRange, start: e.target.value }); }}
-                            />
+                            {/* Start Date — the label wrapper is display:contents from md up, so
+                                the input is still the grid item there; on phones it adds a
+                                visible caption (an empty iOS date field is otherwise blank). */}
+                            <label className="block md:contents">
+                                <span className="md:hidden block text-xs text-gray-400 mb-1">From date</span>
+                                <input
+                                    type="date"
+                                    className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 max-md:min-h-[40px]"
+                                    value={dateRange.start}
+                                    onChange={e => { setMonthOffset(null); setDateRange({ ...dateRange, start: e.target.value }); }}
+                                />
+                            </label>
 
                             {/* End Date */}
-                            <input
-                                type="date"
-                                className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500"
-                                value={dateRange.end}
-                                onChange={e => { setMonthOffset(null); setDateRange({ ...dateRange, end: e.target.value }); }}
-                            />
+                            <label className="block md:contents">
+                                <span className="md:hidden block text-xs text-gray-400 mb-1">To date</span>
+                                <input
+                                    type="date"
+                                    className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 max-md:min-h-[40px]"
+                                    value={dateRange.end}
+                                    onChange={e => { setMonthOffset(null); setDateRange({ ...dateRange, end: e.target.value }); }}
+                                />
+                            </label>
                         </div>
 
                         {hasActiveFilters && (
                             <div className="flex justify-end">
-                                <button onClick={clearFilters} className="text-sm text-gray-400 hover:text-white flex items-center gap-1">
+                                <button onClick={clearFilters} className="text-sm text-gray-400 hover:text-white flex items-center gap-1 max-md:min-h-[40px] max-md:px-2">
                                     <X size={14} /> Clear Filters
                                 </button>
                             </div>
@@ -992,30 +1189,32 @@ function Transactions() {
 
                     {/* Totals Summary Bar */}
                     <div className="bg-slate-800/50 p-3 md:p-4 rounded-xl border border-slate-700 mb-6 flex flex-col sm:flex-row flex-wrap gap-3 sm:gap-6 items-start sm:items-center justify-between">
-                        <div className="flex flex-wrap gap-3 sm:gap-6">
-                            <div className="flex items-center gap-2">
+                        {/* Below sm the three figures stack as label-left / amount-right rows
+                            so long totals never overflow; from sm up it is the original row. */}
+                        <div className="flex flex-wrap gap-3 sm:gap-6 max-sm:w-full max-sm:flex-col max-sm:flex-nowrap max-sm:gap-1.5">
+                            <div className="flex items-center gap-2 max-sm:justify-between">
                                 <span className="text-gray-400 text-xs sm:text-sm">Credit:</span>
-                                <span className="text-emerald-400 font-bold text-sm sm:text-base">+{formatCurrency(totals.totalCredit)}</span>
+                                <span className="text-emerald-400 font-bold text-sm sm:text-base max-md:tabular-nums max-md:whitespace-nowrap">+{formatCurrency(totals.totalCredit)}</span>
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 max-sm:justify-between">
                                 <span className="text-gray-400 text-xs sm:text-sm">Debit:</span>
-                                <span className="text-red-400 font-bold text-sm sm:text-base">-{formatCurrency(totals.totalDebit)}</span>
+                                <span className="text-red-400 font-bold text-sm sm:text-base max-md:tabular-nums max-md:whitespace-nowrap">-{formatCurrency(totals.totalDebit)}</span>
                             </div>
-                            <div className="flex items-center gap-2 border-l border-slate-600 pl-3 sm:pl-6">
+                            <div className="flex items-center gap-2 border-l border-slate-600 pl-3 sm:pl-6 max-sm:justify-between max-sm:border-l-0 max-sm:border-t max-sm:pl-0 max-sm:pt-1.5">
                                 <span className="text-gray-400 text-xs sm:text-sm">{totals.isActualBalance ? 'Balance:' : 'Net:'}</span>
-                                <span className={`font-bold text-sm sm:text-base ${totals.net >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                <span className={`font-bold text-sm sm:text-base max-md:tabular-nums max-md:whitespace-nowrap ${totals.net >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                                     {totals.net >= 0 ? '+' : ''}{formatCurrency(totals.net)}
                                 </span>
                             </div>
                         </div>
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-3 max-sm:w-full max-sm:justify-between">
                             <span className="text-gray-500 text-sm">{filteredTransactions.length} transaction{filteredTransactions.length !== 1 ? 's' : ''}</span>
 
                             {/* Export Dropdown */}
                             <div className="relative">
                                 <button
                                     onClick={() => setShowExportMenu(!showExportMenu)}
-                                    className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm rounded-lg transition"
+                                    className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm rounded-lg transition max-md:min-h-[40px]"
                                 >
                                     <Upload size={14} className="rotate-180" />
                                     Export
@@ -1058,8 +1257,8 @@ function Transactions() {
                         </div>
                     )}
 
-                    {/* Transaction Table */}
-                    <div className="bg-slate-800 rounded-xl shadow-lg border border-slate-700 overflow-x-auto mobile-scroll">
+                    {/* Transaction Table (md and up; phones get the card list below) */}
+                    <div className="hidden md:block bg-slate-800 rounded-xl shadow-lg border border-slate-700 overflow-x-auto mobile-scroll">
                         <table className="min-w-full divide-y divide-slate-700">
                             <thead className="bg-slate-900">
                                 <tr>
@@ -1067,14 +1266,8 @@ function Transactions() {
                                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider w-10">
                                             <input
                                                 type="checkbox"
-                                                checked={selectedTxIds.size === filteredTransactions.length && filteredTransactions.length > 0}
-                                                onChange={(e) => {
-                                                    if (e.target.checked) {
-                                                        setSelectedTxIds(new Set(filteredTransactions.map(tx => tx.id)));
-                                                    } else {
-                                                        setSelectedTxIds(new Set());
-                                                    }
-                                                }}
+                                                checked={allTxSelected}
+                                                onChange={(e) => toggleSelectAllTx(e.target.checked)}
                                                 className="w-4 h-4 accent-blue-500 rounded"
                                             />
                                         </th>
@@ -1092,14 +1285,7 @@ function Transactions() {
                                         <th
                                             key={col.label}
                                             className={`px-3 md:px-6 py-3 text-${col.align} text-xs font-medium text-gray-400 uppercase tracking-wider ${col.key ? 'cursor-pointer hover:text-white transition-colors group' : ''} ${col.hideClass}`}
-                                            onClick={col.key ? () => {
-                                                if (sortColumn === col.key) {
-                                                    setSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
-                                                } else {
-                                                    setSortColumn(col.key);
-                                                    setSortDir(col.key === 'date' ? 'desc' : 'asc');
-                                                }
-                                            } : undefined}
+                                            onClick={col.key ? () => handleSortColumn(col.key) : undefined}
                                         >
                                             <span className={`flex items-center gap-1 ${col.align === 'right' ? 'justify-end' : ''}`}>
                                                 {col.label}
@@ -1115,27 +1301,8 @@ function Transactions() {
                             </thead>
                             <tbody className="bg-slate-800 divide-y divide-slate-700">
                                 {filteredTransactions.map(tx => {
-                                    // Check account first, then credit card
-                                    const acc = accounts.find(a => a.id === tx.account_id);
-                                    const cc = !acc ? creditCards.find(c => c.id === tx.credit_card_id) : null;
-                                    const txIsCredit = isCredit(tx);
-                                    const isTransfer = tx.category === 'Transfer';
-                                    const isCreditCardTx = !!cc;
-
-                                    // Check for balance discrepancy or resolved discrepancy from SMS
-                                    let balanceDiscrepancy = null;
-                                    let discrepancyResolved = null;
-                                    if (tx.parsed_data) {
-                                        try {
-                                            const parsed = typeof tx.parsed_data === 'string' ? JSON.parse(tx.parsed_data) : tx.parsed_data;
-                                            if (parsed.balance_discrepancy) {
-                                                balanceDiscrepancy = parsed.balance_discrepancy;
-                                            }
-                                            if (parsed.discrepancy_resolved) {
-                                                discrepancyResolved = parsed.discrepancy_resolved;
-                                            }
-                                        } catch (e) { }
-                                    }
+                                    const { acc, cc, txIsCredit, isTransfer, balanceDiscrepancy, discrepancyResolved } = getTxRowContext(tx);
+                                    const counterparty = getTxCounterparty(tx);
 
                                     return (
                                         <tr key={tx.id} className={`hover:bg-slate-700/50 transition-colors ${selectedTxIds.has(tx.id) ? 'bg-blue-900/20' : ''}`}>
@@ -1144,12 +1311,7 @@ function Transactions() {
                                                     <input
                                                         type="checkbox"
                                                         checked={selectedTxIds.has(tx.id)}
-                                                        onChange={() => {
-                                                            const next = new Set(selectedTxIds);
-                                                            if (next.has(tx.id)) next.delete(tx.id);
-                                                            else next.add(tx.id);
-                                                            setSelectedTxIds(next);
-                                                        }}
+                                                        onChange={() => toggleTxSelected(tx.id)}
                                                         className="w-4 h-4 accent-blue-500 rounded"
                                                     />
                                                 </td>
@@ -1199,46 +1361,27 @@ function Transactions() {
                                                         <select
                                                             className="bg-slate-700 border border-amber-600 text-amber-400 rounded px-2 py-1 text-xs cursor-pointer"
                                                             defaultValue=""
-                                                            onChange={async (e) => {
-                                                                const accountId = e.target.value;
-                                                                if (!accountId) return;
-                                                                try {
-                                                                    if (acc) {
-                                                                        // Has destination already — use complete-transfer
-                                                                        await api.post(`${API_URL}/transactions/${tx.id}/complete-transfer?source_account_id=${accountId}`);
-                                                                    } else {
-                                                                        // No account at all — assign via the sms assign endpoint
-                                                                        await api.post(`${API_URL}/api/sms/assign-account?transaction_id=${tx.id}&account_id=${accountId}`);
-                                                                    }
-                                                                    fetchData();
-                                                                } catch (err) {
-                                                                    console.error('Failed to assign account:', err);
-                                                                }
-                                                            }}
+                                                            onChange={(e) => assignPendingAccount(tx, acc, e.target.value)}
                                                         >
-                                                            <option value="">Select account...</option>
-                                                            <option value="external" className="text-gray-400">— Unknown / External —</option>
-                                                            {accounts.filter(a => a.id !== tx.account_id).map(a => (
-                                                                <option key={a.id} value={a.id}>{a.name} {a.last_4_digits ? `•${a.last_4_digits}` : ''}</option>
-                                                            ))}
+                                                            {renderPendingAccountOptions(tx)}
                                                         </select>
                                                     </div>
                                                 ) : (
                                                     <>
                                                         {isTransfer && <span className="text-xs text-blue-400 mr-2 uppercase font-bold tracking-wider">{txIsCredit ? 'FROM:' : 'TO:'}</span>}
                                                         {/* Counterparty display with type badge */}
-                                                        {tx.beneficiary_info ? (
+                                                        {counterparty.kind === 'beneficiary' ? (
                                                             <span className="inline-flex items-center gap-1.5">
                                                                 <span className="text-[10px] bg-blue-600/30 text-blue-300 px-1.5 py-0.5 rounded font-medium">Beneficiary</span>
-                                                                <span dir="auto">{tx.beneficiary_info.name}</span>
+                                                                <span dir="auto">{counterparty.name}</span>
                                                                 {tx.beneficiary_info.bank_name && <span className="text-xs text-gray-500">({tx.beneficiary_info.bank_name})</span>}
                                                             </span>
-                                                        ) : tx.biller_info ? (
+                                                        ) : counterparty.kind === 'biller' ? (
                                                             <span className="inline-flex items-center gap-1.5">
                                                                 <span className="text-[10px] bg-amber-600/30 text-amber-300 px-1.5 py-0.5 rounded font-medium">Biller</span>
-                                                                <span dir="auto">{tx.biller_info.name}</span>
+                                                                <span dir="auto">{counterparty.name}</span>
                                                             </span>
-                                                        ) : tx.merchant_info ? (
+                                                        ) : counterparty.kind === 'merchant' ? (
                                                             <span className="inline-flex items-center gap-1.5">
                                                                 {tx.merchant_info.logo_url && (
                                                                     <img
@@ -1249,22 +1392,17 @@ function Transactions() {
                                                                     />
                                                                 )}
                                                                 <span className="text-[10px] bg-emerald-600/30 text-emerald-300 px-1.5 py-0.5 rounded font-medium">Merchant</span>
-                                                                <span dir="auto">{tx.merchant_info.name}</span>
+                                                                <span dir="auto">{counterparty.name}</span>
                                                             </span>
-                                                        ) : tx.transfer_group_id && accountNameById[tx.transfer_counterpart_account_id] ? (
-                                                            /* Both legs of an internal transfer are kept as separate rows —
-                                                               each is real on its own account — but they are one movement,
-                                                               so show it with a direction instead of a bare name. */
+                                                        ) : counterparty.kind === 'transfer' ? (
                                                             <span className="inline-flex items-center gap-1.5">
                                                                 <span className="text-[10px] bg-blue-600/30 text-blue-300 px-1.5 py-0.5 rounded font-medium">Transfer</span>
                                                                 <span dir="auto" className="text-slate-300">
-                                                                    {tx.type === 'debit'
-                                                                        ? `${accountNameById[tx.account_id] || 'This account'} → ${accountNameById[tx.transfer_counterpart_account_id]}`
-                                                                        : `${accountNameById[tx.transfer_counterpart_account_id]} → ${accountNameById[tx.account_id] || 'This account'}`}
+                                                                    {counterparty.name}
                                                                 </span>
                                                             </span>
                                                         ) : (
-                                                            <span dir="auto">{tx.merchant || 'Unknown'}</span>
+                                                            <span dir="auto">{counterparty.name}</span>
                                                         )}
                                                         {tx.status === 'pending_transfer' && (
                                                             <span className="ml-2 px-2 py-0.5 rounded text-xs font-medium bg-amber-900/40 text-amber-400 border border-amber-700">⏳ Pending</span>
@@ -1284,7 +1422,7 @@ function Transactions() {
                                                 })()}
                                             </td>
                                             <td className="px-3 md:px-6 py-3 md:py-4 whitespace-nowrap text-sm text-gray-400 hidden lg:table-cell">
-                                                {tx.category ? <span className={`px-2 py-0.5 rounded text-xs border ${txIsCredit ? 'bg-emerald-900/30 text-emerald-400 border-emerald-800' : 'bg-slate-700 text-blue-300 border-slate-600'}`}>{tx.category}</span> : '-'}
+                                                {tx.category ? <span className={`px-2 py-0.5 rounded text-xs border ${categoryPillClass(txIsCredit)}`}>{tx.category}</span> : '-'}
                                             </td>
                                             <td className={`px-3 md:px-6 py-3 md:py-4 whitespace-nowrap text-sm text-right font-bold ${txIsCredit ? 'text-emerald-400' : 'text-red-400'}`}>
                                                 {txIsCredit ? '+' : '-'} {formatCurrency(tx.amount)}
@@ -1306,8 +1444,7 @@ function Transactions() {
                                                             title={`⚠️ Balance mismatch! Click to resolve\nDB: ${formatCurrency(balanceDiscrepancy.db_balance)}\nSMS: ${formatCurrency(balanceDiscrepancy.sms_balance)}\nDiff: ${formatCurrency(balanceDiscrepancy.difference)}`}
                                                             onClick={(e) => {
                                                                 e.stopPropagation();
-                                                                setResolveModal({ open: true, tx, discrepancy: balanceDiscrepancy });
-                                                                setResolveReason('');
+                                                                openResolveModal(tx, balanceDiscrepancy);
                                                             }}
                                                         >
                                                             ⚠️
@@ -1338,17 +1475,197 @@ function Transactions() {
                             </tbody>
                         </table>
                     </div>
+
+                    {/* Phone: the same rows as stacked cards. Same array, same keys, same
+                        handlers as the table above, which is hidden below md. */}
+                    <div className="md:hidden space-y-2">
+                        {isSelectionMode && (
+                            <label className="flex items-center gap-3 min-h-[40px] px-3 rounded-xl bg-slate-800 border border-slate-700 text-sm text-gray-300">
+                                <input
+                                    type="checkbox"
+                                    checked={allTxSelected}
+                                    onChange={(e) => toggleSelectAllTx(e.target.checked)}
+                                    className="w-5 h-5 accent-blue-500 rounded"
+                                />
+                                Select all ({filteredTransactions.length})
+                            </label>
+                        )}
+                        {filteredTransactions.map(tx => {
+                            const { acc, cc, txIsCredit, isTransfer, balanceDiscrepancy, discrepancyResolved } = getTxRowContext(tx);
+                            const counterparty = getTxCounterparty(tx);
+                            const counterpartyBadge = COUNTERPARTY_BADGE[counterparty.kind];
+                            const typeMeta = TX_TYPE_META[tx.transaction_type];
+                            const sourceAccount = acc || cc;
+                            const isPendingAction = tx.status === 'pending_action';
+
+                            return (
+                                <div key={tx.id} className={`bg-slate-800 border rounded-xl p-3 ${selectedTxIds.has(tx.id) ? 'border-blue-500' : 'border-slate-700'}`}>
+                                    {/* Line 1: who + how much */}
+                                    <div className="flex items-start gap-2">
+                                        {isSelectionMode && (
+                                            <label className="-m-2 flex h-10 w-10 shrink-0 items-center justify-center">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={selectedTxIds.has(tx.id)}
+                                                    onChange={() => toggleTxSelected(tx.id)}
+                                                    aria-label="Select transaction"
+                                                    className="w-5 h-5 accent-blue-500 rounded"
+                                                />
+                                            </label>
+                                        )}
+                                        <div className="min-w-0 flex-1 flex items-center gap-1.5 text-sm text-white">
+                                            {isTransfer && !isPendingAction && (
+                                                <span className="shrink-0 text-xs text-blue-400 uppercase font-bold tracking-wider">{txIsCredit ? 'FROM:' : 'TO:'}</span>
+                                            )}
+                                            {counterparty.kind === 'merchant' && tx.merchant_info.logo_url && (
+                                                <img
+                                                    src={tx.merchant_info.logo_url}
+                                                    alt=""
+                                                    className="w-5 h-5 rounded-sm shrink-0"
+                                                    onError={(e) => { e.target.style.display = 'none'; }}
+                                                />
+                                            )}
+                                            <span dir="auto" className="truncate font-medium">{counterparty.name}</span>
+                                        </div>
+                                        <div className={`shrink-0 text-right text-sm tabular-nums font-semibold whitespace-nowrap ${txIsCredit ? 'text-emerald-400' : 'text-red-400'}`}>
+                                            {txIsCredit ? '+' : '-'} {formatCurrency(tx.amount)}
+                                        </div>
+                                    </div>
+
+                                    {/* Line 2: when, which account, balance after */}
+                                    <div className="mt-1 flex items-start justify-between gap-2 text-xs text-gray-400">
+                                        {/* Wraps instead of truncating: the account and its last 4
+                                            digits must stay readable next to the balance at 390px. */}
+                                        <div className="min-w-0 flex-1 break-words">
+                                            <span className="whitespace-nowrap">
+                                                {new Date(tx.timestamp).toLocaleDateString()}
+                                                {' · '}
+                                                {new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                            </span>
+                                            {' · '}
+                                            {sourceAccount ? (
+                                                <span dir="auto">{sourceAccount.name}{sourceAccount.last_4_digits ? ` •••• ${sourceAccount.last_4_digits}` : ''}</span>
+                                            ) : isPendingAction ? (
+                                                <span className="text-amber-400">⚠️ Unknown</span>
+                                            ) : (
+                                                <span className="text-gray-500">Unknown</span>
+                                            )}
+                                        </div>
+                                        {tx.balance_after_transaction !== null && tx.balance_after_transaction !== undefined && (
+                                            <div className="shrink-0 flex items-center gap-1 tabular-nums whitespace-nowrap">
+                                                <span className="text-gray-500">Bal</span>
+                                                {formatCurrency(tx.balance_after_transaction)}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Badges + row actions */}
+                                    <div className="mt-2 flex items-end justify-between gap-2">
+                                        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+                                            {counterpartyBadge && (
+                                                <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${counterpartyBadge.cls}`}>{counterpartyBadge.label}</span>
+                                            )}
+                                            {counterparty.kind === 'beneficiary' && tx.beneficiary_info.bank_name && (
+                                                <span dir="auto" className="text-xs text-gray-500">({tx.beneficiary_info.bank_name})</span>
+                                            )}
+                                            {cc && (
+                                                <span className="text-xs bg-purple-600/30 text-purple-300 px-1.5 py-0.5 rounded">CC</span>
+                                            )}
+                                            {typeMeta && (
+                                                <span className={`px-2 py-0.5 rounded text-xs border font-medium ${typeMeta.cls}`}>{typeMeta.label}</span>
+                                            )}
+                                            {tx.category && (
+                                                <span className={`max-w-full truncate px-2 py-0.5 rounded text-xs border ${categoryPillClass(txIsCredit)}`}>{tx.category}</span>
+                                            )}
+                                            {isPendingAction && acc && (
+                                                <span className="text-xs text-amber-400">📥 Receiving</span>
+                                            )}
+                                            {tx.status === 'pending_transfer' && (
+                                                <span className="px-2 py-0.5 rounded text-xs font-medium bg-amber-900/40 text-amber-400 border border-amber-700">⏳ Pending</span>
+                                            )}
+                                            {tx.status === 'confirmed' && (
+                                                <span className="px-2 py-0.5 rounded text-xs font-medium bg-emerald-900/40 text-emerald-400 border border-emerald-700">✓ Confirmed</span>
+                                            )}
+                                            {tx.original_amount && tx.original_currency && tx.original_currency !== 'SAR' && (
+                                                <span className="text-xs text-gray-500 tabular-nums">({tx.original_amount} {tx.original_currency})</span>
+                                            )}
+                                            {tx.fees > 0 && (
+                                                <span className="inline-flex items-center gap-1 text-xs text-amber-400 tabular-nums whitespace-nowrap">+ {formatCurrency(tx.fees)} fees</span>
+                                            )}
+                                        </div>
+                                        <div className="shrink-0 flex items-center gap-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => openTxModal(tx)}
+                                                aria-label="Edit transaction"
+                                                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-blue-400 hover:text-blue-300 hover:bg-slate-700"
+                                            >
+                                                <Edit3 size={18} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDeleteTx(tx.id)}
+                                                aria-label="Delete transaction"
+                                                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-red-400 hover:text-red-300 hover:bg-slate-700"
+                                            >
+                                                <Trash2 size={18} />
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {/* Pending transfer: pick the source / assign an account */}
+                                    {isPendingAction && (
+                                        <div className="mt-2 flex items-center gap-2">
+                                            <span className="shrink-0 text-xs text-amber-400 uppercase font-bold tracking-wider">
+                                                {!acc && !cc ? 'ASSIGN:' : 'FROM:'}
+                                            </span>
+                                            <select
+                                                className="min-w-0 flex-1 min-h-[40px] bg-slate-700 border border-amber-600 text-amber-400 rounded-lg px-2 text-xs cursor-pointer"
+                                                defaultValue=""
+                                                aria-label={!acc && !cc ? 'Assign account' : 'Source account'}
+                                                onChange={(e) => assignPendingAccount(tx, acc, e.target.value)}
+                                            >
+                                                {renderPendingAccountOptions(tx)}
+                                            </select>
+                                        </div>
+                                    )}
+
+                                    {/* Balance discrepancy (the ⚠️ / ✅ markers of the Balance column) */}
+                                    {balanceDiscrepancy && (
+                                        <button
+                                            type="button"
+                                            onClick={() => openResolveModal(tx, balanceDiscrepancy)}
+                                            className="mt-2 w-full min-h-[40px] flex items-center justify-center gap-2 px-3 rounded-lg border border-amber-700 bg-amber-900/40 text-amber-400 text-xs font-medium"
+                                        >
+                                            ⚠️ Balance mismatch — tap to resolve
+                                        </button>
+                                    )}
+                                    {discrepancyResolved && !balanceDiscrepancy && (
+                                        <p className="mt-2 text-xs text-green-400 break-words">
+                                            {/* Same three facts as the desktop ✅ tooltip, as visible text */}
+                                            ✅ Resolved: <span className="tabular-nums whitespace-nowrap">{formatCurrency(discrepancyResolved.amount)}</span>
+                                            {' · '}Reason: <span dir="auto">{discrepancyResolved.reason || 'N/A'}</span>
+                                            {' · '}{discrepancyResolved.resolved_at ? new Date(discrepancyResolved.resolved_at).toLocaleString() : 'N/A'}
+                                        </p>
+                                    )}
+                                </div>
+                            );
+                        })}
+                        {filteredTransactions.length === 0 && (
+                            <div className="bg-slate-800 border border-slate-700 rounded-xl p-3 py-8 text-center text-sm text-gray-500">No transactions found.</div>
+                        )}
+                    </div>
                 </div>
             ) : activeTab === "inbox" ? (
                 /* SMS Inbox Tab */
                 <div className="animate-fade-in space-y-4">
-                    <div className="flex justify-between items-center mb-4">
+                    <div className="flex justify-between items-center mb-4 max-md:flex-wrap max-md:gap-2">
                         <h2 className="text-xl font-bold text-white">SMS Inbox</h2>
-                        <div className="flex gap-2 items-center">
+                        <div className="flex gap-2 items-center max-md:flex-wrap">
                             {isSelectionMode && (
                                 <>
                                     {/* Select All Checkbox */}
-                                    <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer">
+                                    <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer max-md:min-h-[40px]">
                                         <input
                                             type="checkbox"
                                             checked={inboxMessages.length > 0 && selectedMsgIds.size === inboxMessages.length}
@@ -1367,7 +1684,7 @@ function Transactions() {
                                         <button
                                             type="button"
                                             onClick={handleBulkDelete}
-                                            className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm"
+                                            className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm max-md:min-h-[40px]"
                                         >
                                             <Trash2 size={16} /> Delete ({selectedMsgIds.size})
                                         </button>
@@ -1380,7 +1697,7 @@ function Transactions() {
                                     setIsSelectionMode(!isSelectionMode);
                                     if (isSelectionMode) setSelectedMsgIds(new Set());
                                 }}
-                                className={`px-3 py-1.5 rounded-lg text-sm ${isSelectionMode ? 'bg-yellow-600 text-white' : 'bg-slate-700 text-gray-300'}`}
+                                className={`px-3 py-1.5 rounded-lg text-sm max-md:min-h-[40px] ${isSelectionMode ? 'bg-yellow-600 text-white' : 'bg-slate-700 text-gray-300'}`}
                             >
                                 {isSelectionMode ? 'Cancel' : 'Select'}
                             </button>
@@ -1388,8 +1705,8 @@ function Transactions() {
                     </div>
 
                     {inboxMessages.map((msg) => (
-                        <div key={msg.id} className="bg-slate-800 p-4 rounded-xl border border-slate-700 flex justify-between items-start group">
-                            <div className="flex gap-3">
+                        <div key={msg.id} className="bg-slate-800 p-4 rounded-xl border border-slate-700 flex justify-between items-start group max-md:flex-col max-md:items-stretch max-md:gap-2 max-md:p-3">
+                            <div className="flex gap-3 max-md:min-w-0">
                                 {isSelectionMode && (
                                     <input
                                         type="checkbox"
@@ -1400,37 +1717,38 @@ function Transactions() {
                                             else next.add(msg.id);
                                             setSelectedMsgIds(next);
                                         }}
-                                        className="mt-1 w-4 h-4 accent-blue-500"
+                                        aria-label="Select message"
+                                        className="mt-1 w-4 h-4 accent-blue-500 max-md:w-5 max-md:h-5 max-md:shrink-0"
                                     />
                                 )}
-                                <div>
-                                    <div className="flex items-center gap-2 mb-1">
+                                <div className="max-md:min-w-0 max-md:flex-1">
+                                    <div className="flex items-center gap-2 mb-1 max-md:flex-wrap">
                                         <span className="text-sm font-bold text-white">{msg.sender || "Unknown Sender"}</span>
                                         <span className="text-xs text-gray-500">{format(new Date(msg.timestamp), "MMM d, HH:mm")}</span>
                                         <span className={`px-2 py-0.5 rounded text-xs font-medium ${msg.status === 'PARSED' ? 'bg-emerald-900/30 text-emerald-400' : msg.status === 'FAILED' ? 'bg-red-900/30 text-red-400' : 'bg-yellow-900/30 text-yellow-400'}`}>
                                             {msg.status}
                                         </span>
                                     </div>
-                                    <p className="text-gray-300 text-sm whitespace-pre-wrap">{msg.body}</p>
+                                    <p className="text-gray-300 text-sm whitespace-pre-wrap max-md:break-words">{msg.body}</p>
                                     {msg.error_log && (
-                                        <p className="text-red-400 text-xs mt-2 font-mono bg-red-900/20 p-2 rounded">
+                                        <p className="text-red-400 text-xs mt-2 font-mono bg-red-900/20 p-2 rounded max-md:break-words">
                                             Error: {msg.error_log}
                                         </p>
                                     )}
                                 </div>
                             </div>
-                            <div className="flex gap-2 items-start">
+                            <div className="flex gap-2 items-start max-md:items-center max-md:justify-end">
                                 {msg.status === 'FAILED' && (
                                     <button
                                         type="button"
                                         onClick={() => handleRetry(msg.id)}
-                                        className="bg-blue-600 hover:bg-blue-700 text-white text-sm px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition shadow"
+                                        className="bg-blue-600 hover:bg-blue-700 text-white text-sm px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition shadow max-md:min-h-[40px]"
                                     >
                                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" /><path d="M16 21h5v-5" /></svg>
                                         Retry Parse
                                     </button>
                                 )}
-                                <button type="button" onClick={() => handleDeleteMsg(msg.id)} className="text-red-400 hover:text-red-300 p-1.5 hover:bg-slate-700 rounded transition">
+                                <button type="button" onClick={() => handleDeleteMsg(msg.id)} aria-label="Delete message" className="text-red-400 hover:text-red-300 p-1.5 hover:bg-slate-700 rounded transition max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[40px] max-md:min-w-[40px]">
                                     <Trash2 size={16} />
                                 </button>
                             </div>
@@ -1464,21 +1782,21 @@ function Transactions() {
                         <button
                             type="button"
                             onClick={() => setTxForm({ ...txForm, type: 'debit' })}
-                            className={`py-2 px-3 rounded-lg font-medium transition text-sm ${txForm.type === 'debit' ? 'bg-red-600 text-white' : 'bg-slate-700 text-gray-400'}`}
+                            className={`py-2 px-3 rounded-lg font-medium transition text-sm max-sm:min-h-[40px] ${txForm.type === 'debit' ? 'bg-red-600 text-white' : 'bg-slate-700 text-gray-400'}`}
                         >
                             Expense
                         </button>
                         <button
                             type="button"
                             onClick={() => setTxForm({ ...txForm, type: 'credit' })}
-                            className={`py-2 px-3 rounded-lg font-medium transition text-sm ${txForm.type === 'credit' ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-gray-400'}`}
+                            className={`py-2 px-3 rounded-lg font-medium transition text-sm max-sm:min-h-[40px] ${txForm.type === 'credit' ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-gray-400'}`}
                         >
                             Income
                         </button>
                         <button
                             type="button"
                             onClick={() => setTxForm({ ...txForm, type: 'transfer', category: 'Transfer' })}
-                            className={`py-2 px-3 rounded-lg font-medium transition text-sm ${txForm.type === 'transfer' ? 'bg-blue-600 text-white' : 'bg-slate-700 text-gray-400'}`}
+                            className={`py-2 px-3 rounded-lg font-medium transition text-sm max-sm:min-h-[40px] ${txForm.type === 'transfer' ? 'bg-blue-600 text-white' : 'bg-slate-700 text-gray-400'}`}
                         >
                             Transfer
                         </button>
@@ -1492,14 +1810,14 @@ function Transactions() {
                                 <button
                                     type="button"
                                     onClick={() => setTxForm({ ...txForm, is_internal: true })}
-                                    className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition ${txForm.is_internal ? 'bg-blue-600 text-white' : 'bg-slate-700 text-gray-400 hover:bg-slate-600'}`}
+                                    className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition max-sm:min-h-[40px] ${txForm.is_internal ? 'bg-blue-600 text-white' : 'bg-slate-700 text-gray-400 hover:bg-slate-600'}`}
                                 >
                                     Internal (My Accounts)
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setTxForm({ ...txForm, is_internal: false })}
-                                    className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition ${!txForm.is_internal ? 'bg-purple-600 text-white' : 'bg-slate-700 text-gray-400 hover:bg-slate-600'}`}
+                                    className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition max-sm:min-h-[40px] ${!txForm.is_internal ? 'bg-purple-600 text-white' : 'bg-slate-700 text-gray-400 hover:bg-slate-600'}`}
                                 >
                                     External (Beneficiary)
                                 </button>
@@ -1507,9 +1825,9 @@ function Transactions() {
 
                             {txForm.is_internal ? (
                                 /* Internal Transfer: Source → Target */
-                                <div className="grid grid-cols-5 gap-2 items-center">
-                                    <div className="col-span-2">
-                                        <label className="text-gray-500 text-[10px] uppercase mb-0.5 block">From Account</label>
+                                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-center">
+                                    <div className="sm:col-span-2">
+                                        <label className="text-gray-500 text-[10px] max-sm:text-xs uppercase mb-0.5 block">From Account</label>
                                         <select
                                             className={selectClass}
                                             value={txForm.account_id}
@@ -1523,10 +1841,11 @@ function Transactions() {
                                         </select>
                                     </div>
                                     <div className="flex justify-center text-gray-500">
-                                        <span className="text-xl">→</span>
+                                        <span className="text-xl hidden sm:inline">→</span>
+                                        <span className="text-xl sm:hidden" aria-hidden="true">↓</span>
                                     </div>
-                                    <div className="col-span-2">
-                                        <label className="text-gray-500 text-[10px] uppercase mb-0.5 block">To Account</label>
+                                    <div className="sm:col-span-2">
+                                        <label className="text-gray-500 text-[10px] max-sm:text-xs uppercase mb-0.5 block">To Account</label>
                                         <select
                                             className={selectClass}
                                             value={txForm.target_account_id}
@@ -1548,14 +1867,14 @@ function Transactions() {
                                         <button
                                             type="button"
                                             onClick={() => setTxForm({ ...txForm, transfer_direction: 'outgoing' })}
-                                            className={`flex-1 py-1.5 text-xs font-medium rounded-md transition ${txForm.transfer_direction === 'outgoing' ? 'bg-red-500/20 text-red-300 border border-red-500/50' : 'bg-slate-700 text-gray-400'}`}
+                                            className={`flex-1 py-1.5 text-xs font-medium rounded-md transition max-sm:min-h-[40px] ${txForm.transfer_direction === 'outgoing' ? 'bg-red-500/20 text-red-300 border border-red-500/50' : 'bg-slate-700 text-gray-400'}`}
                                         >
                                             ↑ Outgoing (Send)
                                         </button>
                                         <button
                                             type="button"
                                             onClick={() => setTxForm({ ...txForm, transfer_direction: 'incoming' })}
-                                            className={`flex-1 py-1.5 text-xs font-medium rounded-md transition ${txForm.transfer_direction === 'incoming' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50' : 'bg-slate-700 text-gray-400'}`}
+                                            className={`flex-1 py-1.5 text-xs font-medium rounded-md transition max-sm:min-h-[40px] ${txForm.transfer_direction === 'incoming' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50' : 'bg-slate-700 text-gray-400'}`}
                                         >
                                             ↓ Incoming (Receive)
                                         </button>
@@ -1563,7 +1882,7 @@ function Transactions() {
 
                                     {/* Account */}
                                     <div>
-                                        <label className="text-gray-500 text-[10px] uppercase mb-0.5 block">
+                                        <label className="text-gray-500 text-[10px] max-sm:text-xs uppercase mb-0.5 block">
                                             {txForm.transfer_direction === 'outgoing' ? 'From Account' : 'To Account'}
                                         </label>
                                         <select
@@ -1581,7 +1900,7 @@ function Transactions() {
 
                                     {/* Beneficiary Name */}
                                     <div>
-                                        <label className="text-gray-500 text-[10px] uppercase mb-0.5 block">
+                                        <label className="text-gray-500 text-[10px] max-sm:text-xs uppercase mb-0.5 block">
                                             {txForm.transfer_direction === 'outgoing' ? 'Beneficiary Name' : 'Sender Name'}
                                         </label>
                                         <input
@@ -1655,7 +1974,7 @@ function Transactions() {
                             {editingTx?.merchant_original && editingTx.merchant_original !== editingTx.merchant && (
                                 <div className="mt-2 flex items-start gap-2 bg-cyan-500/5 border border-cyan-500/25 rounded-lg px-2.5 py-2">
                                     <Sparkles size={12} className="text-cyan-400 mt-0.5 flex-shrink-0" />
-                                    <div className="min-w-0 text-[11px] leading-relaxed">
+                                    <div className="min-w-0 text-[11px] leading-relaxed max-sm:text-xs max-sm:leading-relaxed">
                                         <span className="text-cyan-300 font-semibold">Name enriched from SMS</span>
                                         {editingTx.enriched_at && (
                                             <span className="text-gray-500">
@@ -1672,7 +1991,7 @@ function Transactions() {
                                 </div>
                             )}
                             {editingTx?.merchant_original && editingTx.merchant_original === editingTx.merchant && (
-                                <p className="mt-2 text-[11px] text-gray-500">
+                                <p className="mt-2 text-[11px] text-gray-500 max-sm:text-xs">
                                     Enrichment for this transaction was reversed — showing the statement's original label.
                                 </p>
                             )}
@@ -1703,14 +2022,14 @@ function Transactions() {
                                 <label className="text-blue-400 text-xs mb-2 block">Balance around this transaction</label>
                                 <div className="flex items-center gap-2 mb-3">
                                     <div className="flex-1 bg-slate-800/60 rounded px-2.5 py-2 text-center">
-                                        <p className="text-[9px] text-gray-500 uppercase tracking-wide">Before</p>
+                                        <p className="text-[9px] text-gray-500 uppercase tracking-wide max-sm:text-xs">Before</p>
                                         <p className="text-sm font-mono text-white">{fmt(before)}</p>
                                     </div>
                                     <span className={`text-xs font-mono ${editingTx.type === 'credit' ? 'text-emerald-400' : 'text-red-400'}`}>
                                         {editingTx.type === 'credit' ? '+' : '−'}{fmt(amt)}
                                     </span>
                                     <div className="flex-1 bg-slate-800/60 rounded px-2.5 py-2 text-center">
-                                        <p className="text-[9px] text-gray-500 uppercase tracking-wide">After</p>
+                                        <p className="text-[9px] text-gray-500 uppercase tracking-wide max-sm:text-xs">After</p>
                                         <p className="text-sm font-mono text-white">{fmt(after)}</p>
                                     </div>
                                 </div>

@@ -82,6 +82,26 @@ const getLocalLogo = (bankName) => {
     return '/banks/bank2.png';
 };
 
+// --- Presentational helpers shared by the desktop tables and the phone card lists ---
+
+// Balance colour (negative = red, otherwise green)
+const balanceColorClass = (value) => (value < 0 ? 'text-red-400' : 'text-emerald-400');
+
+// Category chip classes for a transaction row
+const txCategoryBadgeClass = (txIsCredit) =>
+    `px-2 py-0.5 rounded text-xs border ${txIsCredit ? 'bg-emerald-900/30 text-emerald-400 border-emerald-800' : 'bg-slate-700 text-blue-300 border-slate-600'}`;
+
+// Where a transaction came from (web ingest / SMS / manual entry)
+const TxSourceIcon = ({ tx }) => (
+    tx.source === 'webui' ? (
+        <Upload size={14} className="text-blue-500" title="Source: Web Ingest" />
+    ) : tx.source === 'telegram' || tx.raw_sms_content ? (
+        <img src="/sms-icon.png" alt="SMS" className="w-4 h-4 object-contain" title="Source: Telegram/SMS" />
+    ) : (
+        <User size={14} className="text-slate-600" title="Source: Manual Entry" />
+    )
+);
+
 const AccountCard = ({ acc, onEdit = null, onClick = null }) => {
     const theme = getAccountTheme(acc.account_type);
     const bankTheme = getBankCardTheme(acc.bank_name, acc.account_type);
@@ -128,7 +148,8 @@ const AccountCard = ({ acc, onEdit = null, onClick = null }) => {
                         <button
                             onClick={(e) => { e.stopPropagation(); onEdit(acc); }}
                             onPointerDown={(e) => e.stopPropagation()}
-                            className="absolute top-3 right-3 p-1.5 bg-black/30 hover:bg-black/50 rounded-full backdrop-blur-md transition opacity-0 group-hover:opacity-100 z-20"
+                            aria-label={`Edit ${acc.name}`}
+                            className="absolute top-3 right-3 p-1.5 bg-black/30 hover:bg-black/50 rounded-full backdrop-blur-md transition opacity-100 md:opacity-0 group-hover:opacity-100 z-20 max-md:flex max-md:items-center max-md:justify-center max-md:min-h-[40px] max-md:min-w-[40px]"
                         >
                             <Edit3 size={14} />
                         </button>
@@ -323,6 +344,9 @@ const Accounts = () => {
     // Bulk Selection State
     const [selectedTxIds, setSelectedTxIds] = useState(new Set());
     const [isSelectionMode, setIsSelectionMode] = useState(false);
+
+    // Presentational only: whether the filter dropdowns are expanded on phones (always shown from md up)
+    const [showTxFilters, setShowTxFilters] = useState(false);
 
     // Order State
     const [accountOrder, setAccountOrder] = useState([]);
@@ -568,9 +592,58 @@ const Accounts = () => {
         setShowAccountModal(true);
     };
 
+    // Manager tab: recalculate one account's balance (hoisted unchanged from the table cell so the
+    // desktop row and the phone card call the same code)
+    const recalculateAccountBalance = async (acc) => {
+        if (!(await confirm({ title: 'Recalculate Balance', message: `Recalculate ${acc.name} balance from transactions?`, variant: 'warning', confirmText: 'Recalculate' }))) return;
+        try {
+            const res = await api.post(`${API_URL}/accounts/${acc.id}/recalculate-balance`);
+            const d = res.data;
+            const fmt = (v) => v.toLocaleString('en-SA', {style:'currency',currency:'SAR'});
+            const baseline = d.baseline != null ? `\nBaseline: ${fmt(d.baseline)} (${d.baseline_tx})` : '';
+            const corrections = d.corrections > 0 ? `\n⚡ ${d.corrections} transaction(s) corrected` : '\n✅ All transactions OK';
+            alert(`${acc.name}${baseline}\nOld: ${fmt(d.old_balance)}\nNew: ${fmt(d.new_balance)}\nDiff: ${fmt(d.new_balance - d.old_balance)}\n(${d.transaction_count} transactions)${corrections}`);
+            fetchData();
+        } catch (e) { alert('Recalculate failed'); }
+    };
+
+    // Transactions tab: bulk-selection helpers (hoisted unchanged from the table checkboxes)
+    const allFilteredSelected = selectedTxIds.size === filteredTransactions.length && filteredTransactions.length > 0;
+    const toggleSelectAllFiltered = (checked) => {
+        if (checked) {
+            setSelectedTxIds(new Set(filteredTransactions.map(tx => tx.id)));
+        } else {
+            setSelectedTxIds(new Set());
+        }
+    };
+    const toggleTxSelected = (id) => {
+        const next = new Set(selectedTxIds);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        setSelectedTxIds(next);
+    };
+
     if (loading) return <div className="p-10 text-center text-white">Loading Accounts...</div>;
 
     const totalBalance = accounts.reduce((acc, item) => acc + item.current_balance, 0);
+
+    // Per-row display values for the Transactions tab, computed once and rendered by both the
+    // desktop table and the phone card list (same values the table cells computed inline)
+    const txRows = activeTab === 'transactions' ? filteredTransactions.map(tx => {
+        const ts = new Date(tx.timestamp);
+        return {
+            tx,
+            acc: accounts.find(a => a.id === tx.account_id),
+            txIsCredit: isCredit(tx), // Use helper with fallback
+            isTransfer: tx.category === 'Transfer',
+            dateLabel: ts.toLocaleDateString(),
+            timeLabel: ts.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            hasBalanceAfter: tx.balance_after_transaction !== null && tx.balance_after_transaction !== undefined
+        };
+    }) : [];
+
+    // Phone filter toggle badge: how many of the dropdown/date filters are set (search is always visible)
+    const activeTxFilterCount = [accountFilter, typeFilter, categoryFilter, dateRange.start, dateRange.end].filter(Boolean).length;
 
     return (
         <div>
@@ -701,7 +774,55 @@ const Accounts = () => {
                 <div className="animate-fade-in">
                     <SectionHeader title="Manage Accounts" onAdd={() => openAccountModal(null)} />
 
-                    <div className="bg-slate-800 rounded-xl shadow-lg border border-slate-700 overflow-hidden">
+                    {/* Phone (< md): stacked cards — same rows and actions as the table below */}
+                    <div className="md:hidden space-y-2">
+                        {sortedAccounts.map(acc => (
+                            <div key={acc.id} className="bg-slate-800 border border-slate-700 rounded-xl p-3">
+                                <div className="flex items-start gap-3">
+                                    <div className="min-w-0 flex-1 flex">
+                                        <p className="min-w-0 truncate text-sm font-medium text-white" dir="auto">{acc.name}</p>
+                                    </div>
+                                    <span className={`text-sm tabular-nums font-semibold whitespace-nowrap ${balanceColorClass(acc.current_balance)}`}>
+                                        {formatCurrency(acc.current_balance)}
+                                    </span>
+                                </div>
+                                <p className="mt-1 text-xs text-gray-400">
+                                    {acc.account_type} <span className="text-gray-500">·</span> <span className="font-mono">•••• {acc.last_4_digits}</span>
+                                </p>
+                                {acc.aliases && acc.aliases.length > 0 && (
+                                    <div className="mt-2 flex gap-1 flex-wrap">
+                                        {acc.aliases.map(a => (
+                                            <span key={a.id} className="text-xs bg-slate-900 px-2 py-0.5 rounded-full border border-slate-600 text-gray-400" dir="auto">
+                                                {a.alias_name}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                                <div className="mt-2 flex gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => recalculateAccountBalance(acc)}
+                                        className="flex-1 min-h-[40px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-amber-400 bg-slate-700/50 rounded-lg"
+                                    >
+                                        <RefreshCw size={16} /> Recalculate
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => openAccountModal(acc)}
+                                        className="flex-1 min-h-[40px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-blue-400 bg-slate-700/50 rounded-lg"
+                                    >
+                                        <Edit3 size={16} /> Edit
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                        {accounts.length === 0 && (
+                            <p className="px-3 py-8 text-center text-sm text-gray-500">No accounts found. Add one to get started.</p>
+                        )}
+                    </div>
+
+                    {/* Desktop (md+): original table */}
+                    <div className="hidden md:block bg-slate-800 rounded-xl shadow-lg border border-slate-700 overflow-hidden">
                         <table className="min-w-full divide-y divide-slate-700">
                             <thead className="bg-slate-900">
                                 <tr>
@@ -719,7 +840,7 @@ const Accounts = () => {
                                         <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-white">{acc.name}</td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-400">{acc.account_type}</td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-400 font-mono">•••• {acc.last_4_digits}</td>
-                                        <td className={`px-6 py-4 whitespace-nowrap text-sm text-right font-bold ${acc.current_balance < 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                                        <td className={`px-6 py-4 whitespace-nowrap text-sm text-right font-bold ${balanceColorClass(acc.current_balance)}`}>
                                             {formatCurrency(acc.current_balance)}
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm pl-8">
@@ -738,26 +859,17 @@ const Accounts = () => {
                                         <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
                                             <div className="flex items-center justify-center gap-1">
                                                 <button
-                                                    onClick={async () => {
-                                                        if (!(await confirm({ title: 'Recalculate Balance', message: `Recalculate ${acc.name} balance from transactions?`, variant: 'warning', confirmText: 'Recalculate' }))) return;
-                                                        try {
-                                                            const res = await api.post(`${API_URL}/accounts/${acc.id}/recalculate-balance`);
-                                                            const d = res.data;
-                                                            const fmt = (v) => v.toLocaleString('en-SA', {style:'currency',currency:'SAR'});
-                                                            const baseline = d.baseline != null ? `\nBaseline: ${fmt(d.baseline)} (${d.baseline_tx})` : '';
-                                                            const corrections = d.corrections > 0 ? `\n⚡ ${d.corrections} transaction(s) corrected` : '\n✅ All transactions OK';
-                                                            alert(`${acc.name}${baseline}\nOld: ${fmt(d.old_balance)}\nNew: ${fmt(d.new_balance)}\nDiff: ${fmt(d.new_balance - d.old_balance)}\n(${d.transaction_count} transactions)${corrections}`);
-                                                            fetchData();
-                                                        } catch (e) { alert('Recalculate failed'); }
-                                                    }}
+                                                    onClick={() => recalculateAccountBalance(acc)}
                                                     className="text-amber-400 hover:text-amber-300 transition-colors p-2 bg-slate-700/50 rounded-lg hover:bg-slate-700"
                                                     title="Recalculate balance from transactions"
+                                                    aria-label={`Recalculate ${acc.name} balance from transactions`}
                                                 >
                                                     <RefreshCw size={16} />
                                                 </button>
                                                 <button
                                                     onClick={() => openAccountModal(acc)}
                                                     className="text-blue-400 hover:text-blue-300 transition-colors p-2 bg-slate-700/50 rounded-lg hover:bg-slate-700"
+                                                    aria-label={`Edit ${acc.name}`}
                                                 >
                                                     <Edit3 size={16} />
                                                 </button>
@@ -777,9 +889,9 @@ const Accounts = () => {
             {/* --- TRANSACTIONS TAB --- */}
             {activeTab === 'transactions' && (
                 <div className="animate-fade-in">
-                    <div className="flex justify-between items-center mb-6">
+                    <div className="flex flex-col items-stretch md:flex-row md:items-center justify-between mb-6">
                         <SectionHeader title="Transaction Log" />
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap md:flex-nowrap gap-2">
                             {isSelectionMode && selectedTxIds.size > 0 && (
                                 <button
                                     onClick={async () => {
@@ -794,7 +906,7 @@ const Accounts = () => {
                                             alert('Delete failed');
                                         }
                                     }}
-                                    className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-red-500"
+                                    className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-red-500 max-md:min-h-[40px]"
                                 >
                                     <Trash2 size={16} /> Delete Selected ({selectedTxIds.size})
                                 </button>
@@ -804,18 +916,18 @@ const Accounts = () => {
                                     setIsSelectionMode(!isSelectionMode);
                                     if (isSelectionMode) setSelectedTxIds(new Set());
                                 }}
-                                className={`px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border ${isSelectionMode ? 'bg-yellow-600 hover:bg-yellow-700 border-yellow-500 text-white' : 'bg-slate-700 hover:bg-slate-600 border-slate-600 text-gray-300'}`}
+                                className={`px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border max-md:min-h-[40px] ${isSelectionMode ? 'bg-yellow-600 hover:bg-yellow-700 border-yellow-500 text-white' : 'bg-slate-700 hover:bg-slate-600 border-slate-600 text-gray-300'}`}
                             >
                                 {isSelectionMode ? 'Cancel' : 'Select'}
                             </button>
-                            <button onClick={() => openTxModal(null)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-blue-500">
+                            <button onClick={() => openTxModal(null)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-2 text-sm transition shadow border border-blue-500 max-md:min-h-[40px]">
                                 <Plus size={16} /> Add Transaction
                             </button>
                         </div>
                     </div>
 
                     {/* Filters Bar */}
-                    <div className="bg-slate-800 p-5 rounded-xl border border-slate-700 shadow-lg mb-6 space-y-4">
+                    <div className="bg-slate-800 p-3 md:p-5 rounded-xl border border-slate-700 shadow-lg mb-6 space-y-4">
                         {/* Search Row */}
                         <div className="relative">
                             <Search className="absolute left-3 top-3 text-gray-400" size={18} />
@@ -828,11 +940,28 @@ const Accounts = () => {
                             />
                         </div>
 
+                        {/* Phone (< md): show/hide the filter dropdowns (presentational only) */}
+                        <button
+                            type="button"
+                            onClick={() => setShowTxFilters(v => !v)}
+                            aria-expanded={showTxFilters}
+                            className="md:hidden w-full min-h-[40px] flex items-center justify-between gap-2 px-3 bg-slate-700 border border-slate-600 rounded-lg text-sm text-gray-300"
+                        >
+                            <span className="flex items-center gap-2">
+                                <Filter size={16} /> Filters
+                                {activeTxFilterCount > 0 && (
+                                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs font-semibold tabular-nums">{activeTxFilterCount}</span>
+                                )}
+                            </span>
+                            <span className="text-xs text-gray-400">{showTxFilters ? 'Hide' : 'Show'}</span>
+                        </button>
+
                         {/* Filters Grid */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                        <div className={`${showTxFilters ? 'grid' : 'hidden'} md:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3`}>
                             {/* Account */}
                             <div className="relative">
                                 <select
+                                    aria-label="Filter by account"
                                     className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 appearance-none"
                                     value={accountFilter}
                                     onChange={e => setAccountFilter(e.target.value)}
@@ -871,27 +1000,114 @@ const Accounts = () => {
                                 <div className="absolute right-3 top-3.5 text-gray-400 pointer-events-none">▼</div>
                             </div>
 
-                            {/* Start Date */}
-                            <input
-                                type="date"
-                                className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500"
-                                value={dateRange.start}
-                                onChange={e => setDateRange({ ...dateRange, start: e.target.value })}
-                                placeholder="Start Date"
-                            />
+                            {/* Start Date (visible label on phones only: an empty iOS date input shows no hint) */}
+                            <div className="md:contents">
+                                <span className="md:hidden block text-xs text-gray-400 mb-1">From date</span>
+                                <input
+                                    type="date"
+                                    aria-label="From date"
+                                    className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500"
+                                    value={dateRange.start}
+                                    onChange={e => setDateRange({ ...dateRange, start: e.target.value })}
+                                    placeholder="Start Date"
+                                />
+                            </div>
 
                             {/* End Date */}
-                            <input
-                                type="date"
-                                className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500"
-                                value={dateRange.end}
-                                onChange={e => setDateRange({ ...dateRange, end: e.target.value })}
-                                placeholder="End Date"
-                            />
+                            <div className="md:contents">
+                                <span className="md:hidden block text-xs text-gray-400 mb-1">To date</span>
+                                <input
+                                    type="date"
+                                    aria-label="To date"
+                                    className="w-full p-2.5 bg-slate-700 border border-slate-600 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500"
+                                    value={dateRange.end}
+                                    onChange={e => setDateRange({ ...dateRange, end: e.target.value })}
+                                    placeholder="End Date"
+                                />
+                            </div>
                         </div>
                     </div>
 
-                    <div className="bg-slate-800 rounded-xl shadow-lg border border-slate-700 overflow-hidden">
+                    {/* Phone (< md): stacked cards — same rows, selection and actions as the table below */}
+                    <div className="md:hidden space-y-2">
+                        {isSelectionMode && (
+                            <label className="flex items-center gap-3 min-h-[40px] px-3 bg-slate-800 border border-slate-700 rounded-xl text-sm text-gray-300">
+                                <input
+                                    type="checkbox"
+                                    checked={allFilteredSelected}
+                                    onChange={(e) => toggleSelectAllFiltered(e.target.checked)}
+                                    className="w-5 h-5 accent-blue-500 rounded"
+                                />
+                                <span>Select all ({filteredTransactions.length})</span>
+                            </label>
+                        )}
+                        {txRows.map(({ tx, acc, txIsCredit, isTransfer, dateLabel, timeLabel, hasBalanceAfter }) => (
+                            <div key={tx.id} className={`border rounded-xl p-3 ${selectedTxIds.has(tx.id) ? 'bg-blue-900/20 border-blue-500/50' : 'bg-slate-800 border-slate-700'}`}>
+                                <div className="flex items-start gap-3">
+                                    {isSelectionMode && (
+                                        <label className="-m-2 p-2 shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center">
+                                            <input
+                                                type="checkbox"
+                                                checked={selectedTxIds.has(tx.id)}
+                                                onChange={() => toggleTxSelected(tx.id)}
+                                                aria-label={`Select ${tx.merchant}`}
+                                                className="w-5 h-5 accent-blue-500 rounded"
+                                            />
+                                        </label>
+                                    )}
+                                    <div className="min-w-0 flex-1 flex items-baseline gap-2">
+                                        {isTransfer && <span className="shrink-0 text-xs text-blue-400 uppercase font-bold tracking-wider">{txIsCredit ? 'FROM:' : 'TO:'}</span>}
+                                        <p className="min-w-0 truncate text-sm font-medium text-white" dir="auto">{tx.merchant}</p>
+                                    </div>
+                                    <span className={`text-sm tabular-nums font-semibold whitespace-nowrap ${txIsCredit ? 'text-emerald-400' : 'text-red-400'}`}>
+                                        {txIsCredit ? '+' : '-'} {formatCurrency(tx.amount)}
+                                    </span>
+                                </div>
+                                <div className="mt-1 flex items-center gap-2 min-w-0 text-xs text-gray-500">
+                                    <span className="shrink-0"><TxSourceIcon tx={tx} /></span>
+                                    <span className="shrink-0 whitespace-nowrap">{dateLabel} {timeLabel}</span>
+                                    {acc ? (
+                                        <>
+                                            <span className="min-w-0 truncate text-gray-400" dir="auto">{acc.name}</span>
+                                            <span className="shrink-0 font-mono">•••• {acc.last_4_digits}</span>
+                                        </>
+                                    ) : <span className="min-w-0 truncate">Unknown Account</span>}
+                                </div>
+                                {(tx.category || hasBalanceAfter) && (
+                                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                                        {tx.category && <span className={txCategoryBadgeClass(txIsCredit)} dir="auto">{tx.category}</span>}
+                                        {hasBalanceAfter && (
+                                            <span className="inline-flex items-center gap-1 text-gray-400 whitespace-nowrap">
+                                                Balance <span className="font-mono tabular-nums">{formatCurrency(tx.balance_after_transaction)}</span>
+                                            </span>
+                                        )}
+                                    </div>
+                                )}
+                                <div className="mt-2 flex gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => openTxModal(tx)}
+                                        className="flex-1 min-h-[40px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-blue-400 bg-slate-700/50 rounded-lg"
+                                    >
+                                        <Edit3 size={16} /> Edit
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleDeleteTx(tx.id)}
+                                        className="flex-1 min-h-[40px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-red-400 bg-slate-700/50 rounded-lg"
+                                    >
+                                        <Trash2 size={16} /> Delete
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                        {filteredTransactions.length === 0 && (
+                            <p className="px-3 py-8 text-center text-sm text-gray-500">No transactions recorded yet.</p>
+                        )}
+                    </div>
+
+                    {/* Desktop (md+): original table */}
+                    <div className="hidden md:block bg-slate-800 rounded-xl shadow-lg border border-slate-700 overflow-hidden">
                         <table className="min-w-full divide-y divide-slate-700">
                             <thead className="bg-slate-900">
                                 <tr>
@@ -899,14 +1115,8 @@ const Accounts = () => {
                                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider w-10">
                                             <input
                                                 type="checkbox"
-                                                checked={selectedTxIds.size === filteredTransactions.length && filteredTransactions.length > 0}
-                                                onChange={(e) => {
-                                                    if (e.target.checked) {
-                                                        setSelectedTxIds(new Set(filteredTransactions.map(tx => tx.id)));
-                                                    } else {
-                                                        setSelectedTxIds(new Set());
-                                                    }
-                                                }}
+                                                checked={allFilteredSelected}
+                                                onChange={(e) => toggleSelectAllFiltered(e.target.checked)}
                                                 className="w-4 h-4 accent-blue-500 rounded"
                                                 title="Select All"
                                             />
@@ -922,11 +1132,7 @@ const Accounts = () => {
                                 </tr>
                             </thead>
                             <tbody className="bg-slate-800 divide-y divide-slate-700">
-                                {filteredTransactions.map(tx => {
-                                    const acc = accounts.find(a => a.id === tx.account_id);
-                                    const txIsCredit = isCredit(tx); // Use helper with fallback
-                                    const isTransfer = tx.category === 'Transfer';
-
+                                {txRows.map(({ tx, acc, txIsCredit, isTransfer, dateLabel, timeLabel, hasBalanceAfter }) => {
                                     return (
                                         <tr key={tx.id} className={`hover:bg-slate-700/50 transition-colors ${selectedTxIds.has(tx.id) ? 'bg-blue-900/20' : ''}`}>
                                             {isSelectionMode && (
@@ -934,28 +1140,17 @@ const Accounts = () => {
                                                     <input
                                                         type="checkbox"
                                                         checked={selectedTxIds.has(tx.id)}
-                                                        onChange={() => {
-                                                            const next = new Set(selectedTxIds);
-                                                            if (next.has(tx.id)) next.delete(tx.id);
-                                                            else next.add(tx.id);
-                                                            setSelectedTxIds(next);
-                                                        }}
+                                                        onChange={() => toggleTxSelected(tx.id)}
                                                         className="w-4 h-4 accent-blue-500 rounded"
                                                     />
                                                 </td>
                                             )}
                                             <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                                                 <div className="flex items-center gap-2">
-                                                    {tx.source === 'webui' ? (
-                                                        <Upload size={14} className="text-blue-500" title="Source: Web Ingest" />
-                                                    ) : tx.source === 'telegram' || tx.raw_sms_content ? (
-                                                        <img src="/sms-icon.png" alt="SMS" className="w-4 h-4 object-contain" title="Source: Telegram/SMS" />
-                                                    ) : (
-                                                        <User size={14} className="text-slate-600" title="Source: Manual Entry" />
-                                                    )}
+                                                    <TxSourceIcon tx={tx} />
                                                     <div>
-                                                        {new Date(tx.timestamp).toLocaleDateString()}
-                                                        <div className="text-[10px] opacity-70">{new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                                                        {dateLabel}
+                                                        <div className="text-[10px] opacity-70">{timeLabel}</div>
                                                     </div>
                                                 </div>
                                             </td>
@@ -972,20 +1167,20 @@ const Accounts = () => {
                                                 {tx.merchant}
                                             </td>
                                             <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-400">
-                                                {tx.category ? <span className={`px-2 py-0.5 rounded text-xs border ${txIsCredit ? 'bg-emerald-900/30 text-emerald-400 border-emerald-800' : 'bg-slate-700 text-blue-300 border-slate-600'}`}>{tx.category}</span> : '-'}
+                                                {tx.category ? <span className={txCategoryBadgeClass(txIsCredit)}>{tx.category}</span> : '-'}
                                             </td>
                                             <td className={`px-6 py-4 whitespace-nowrap text-sm text-right font-bold ${txIsCredit ? 'text-emerald-400' : 'text-red-400'}`}>
                                                 {txIsCredit ? '+' : '-'} {formatCurrency(tx.amount)}
                                             </td>
                                             <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-400 font-mono">
-                                                {tx.balance_after_transaction !== null && tx.balance_after_transaction !== undefined
+                                                {hasBalanceAfter
                                                     ? formatCurrency(tx.balance_after_transaction)
                                                     : '-'}
                                             </td>
                                             <td className="px-6 py-4 whitespace-nowrap text-sm text-right">
                                                 <div className="flex justify-end gap-2">
-                                                    <button onClick={() => openTxModal(tx)} className="text-blue-400 hover:text-blue-300 p-1"><Edit3 size={16} /></button>
-                                                    <button onClick={() => handleDeleteTx(tx.id)} className="text-red-400 hover:text-red-300 p-1"><Trash2 size={16} /></button>
+                                                    <button onClick={() => openTxModal(tx)} aria-label="Edit transaction" className="text-blue-400 hover:text-blue-300 p-1"><Edit3 size={16} /></button>
+                                                    <button onClick={() => handleDeleteTx(tx.id)} aria-label="Delete transaction" className="text-red-400 hover:text-red-300 p-1"><Trash2 size={16} /></button>
                                                 </div>
                                             </td>
                                         </tr>
@@ -1231,13 +1426,13 @@ const Accounts = () => {
                             </label>
                         </div>
 
-                        <div className="flex justify-between items-center mt-6 gap-3">
+                        <div className="flex flex-col-reverse items-stretch sm:flex-row sm:items-center justify-between mt-6 gap-3">
                             {editingId && (
-                                <div className="flex gap-2">
+                                <div className="flex gap-2 justify-between sm:justify-start">
                                     <button
                                         type="button"
                                         onClick={handleDeleteAccount}
-                                        className="text-red-400 hover:text-red-300 text-xs flex items-center gap-1 px-3 py-2 hover:bg-red-500/10 rounded-lg transition border border-transparent hover:border-red-500/30"
+                                        className="text-red-400 hover:text-red-300 text-xs flex items-center gap-1 px-3 py-2 hover:bg-red-500/10 rounded-lg transition border border-transparent hover:border-red-500/30 max-md:min-h-[40px]"
                                     >
                                         <Trash2 size={14} /> Delete
                                     </button>
@@ -1262,13 +1457,13 @@ const Accounts = () => {
                                                 fetchData();
                                             } catch (err) { alert('Failed to recalculate: ' + (err.response?.data?.detail || err.message)); }
                                         }}
-                                        className="text-blue-400 hover:text-blue-300 text-xs flex items-center gap-1 px-3 py-2 hover:bg-blue-500/10 rounded-lg transition border border-transparent hover:border-blue-500/30"
+                                        className="text-blue-400 hover:text-blue-300 text-xs flex items-center gap-1 px-3 py-2 hover:bg-blue-500/10 rounded-lg transition border border-transparent hover:border-blue-500/30 max-md:min-h-[40px]"
                                     >
                                         <RefreshCw size={14} /> Recalculate
                                     </button>
                                 </div>
                             )}
-                            <button type="submit" className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 font-medium flex-1 shadow-md border border-green-500 transition">
+                            <button type="submit" className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 font-medium flex-none sm:flex-1 shadow-md border border-green-500 transition max-md:min-h-[40px]">
                                 Save Account
                             </button>
                         </div>
@@ -1280,8 +1475,8 @@ const Accounts = () => {
                             <h3 className="text-sm font-bold text-gray-300 mb-2">Linked Cards / Identifiers</h3>
                             <div className="space-y-2 mb-3">
                                 {accountForm.aliases && accountForm.aliases.map(alias => (
-                                    <div key={alias.id} className="flex justify-between items-center bg-slate-700/50 p-2 rounded text-sm">
-                                        <span>{alias.alias_name} (x{alias.last_4_digits})</span>
+                                    <div key={alias.id} className="flex justify-between items-center max-md:gap-2 bg-slate-700/50 p-2 rounded text-sm">
+                                        <span className="max-md:min-w-0 max-md:break-words">{alias.alias_name} (x{alias.last_4_digits})</span>
                                         <button
                                             onClick={async () => {
                                                 if (!(await confirm({ title: 'Delete Alias', message: 'Delete this alias?', variant: 'danger', confirmText: 'Delete' }))) return;
@@ -1295,7 +1490,7 @@ const Accounts = () => {
                                                     fetchData(); // Sync global state
                                                 } catch (err) { alert('Failed to delete alias'); }
                                             }}
-                                            className="text-red-400 hover:text-red-300 text-xs"
+                                            className="text-red-400 hover:text-red-300 text-xs max-md:shrink-0 max-md:min-h-[40px] max-md:px-2"
                                         >
                                             Remove
                                         </button>
